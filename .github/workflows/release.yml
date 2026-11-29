@@ -134,10 +134,51 @@ jobs:
         if: matrix.platform == 'macos'
         run: |
           tar --options 'xz:compression-level=9' -cJf "$ARTIFACT.tar.xz" -C dist .
-          tar -tvJf "$ARTIFACT.tar.xz" > packed.txt
-          grep -cE '^l.* \./steamcleaner\.app/Contents/Frameworks/App\.framework/Versions/Current -> A$' packed.txt
-          grep -cE '^l.* \./steamcleaner\.app/Contents/Frameworks/FlutterMacOS\.framework/FlutterMacOS -> ' packed.txt
-          grep -cE '^-rwx.* \./steamcleaner\.app/Contents/MacOS/steamcleaner$' packed.txt
+          uv run --no-sync python - "$ARTIFACT.tar.xz" "$(uv version --short)" <<'PY'
+          import os
+          import plistlib
+          import stat
+          import sys
+          import tarfile
+          from hashlib import file_digest
+          from pathlib import Path
+
+          dist = Path("dist")
+          (bundle,) = dist.glob("*.app")
+          relative_bundle = bundle.relative_to(dist)
+          links = {path.relative_to(dist).as_posix(): os.readlink(path) for path in dist.rglob("*") if path.is_symlink()}
+          with tarfile.open(sys.argv[1], "r:xz") as archive:
+              members = {member.name.removeprefix("./"): member for member in archive}
+              if {name: member.linkname for name, member in members.items() if member.issym()} != links:
+                  raise SystemExit("The archive does not preserve the build's symbolic links")
+              plist = members[(relative_bundle / "Contents/Info.plist").as_posix()]
+              built_metadata = (bundle / "Contents/Info.plist").read_bytes()
+              with archive.extractfile(plist) as metadata:
+                  if metadata.read() != built_metadata:
+                      raise SystemExit("The archive changed Info.plist")
+              info = plistlib.loads(built_metadata)
+              if info["CFBundleShortVersionString"] != sys.argv[2]:
+                  raise SystemExit("The packaged macOS version differs from the project version")
+              name = info["CFBundleExecutable"]
+              if not isinstance(name, str) or name in {"", ".", ".."} or Path(name).name != name:
+                  raise SystemExit("Invalid CFBundleExecutable file name")
+              executable = relative_bundle / "Contents/MacOS" / name
+              flutter = (bundle / "Contents/Frameworks/FlutterMacOS.framework/FlutterMacOS").resolve()
+              flutter = flutter.relative_to(dist.resolve())
+              for relative, required_mode in ((executable, stat.S_IXUSR), (flutter, stat.S_IRUSR)):
+                  path = dist / relative
+                  if not path.is_file():
+                      raise SystemExit(f"The built app is missing {path}")
+                  entry = members.get(relative.as_posix())
+                  if entry is None or not entry.isfile() or not entry.size:
+                      raise SystemExit(f"The archive is missing binary {relative}")
+                  if not entry.mode & required_mode:
+                      raise SystemExit(f"Invalid archive permissions for {relative}")
+                  with path.open("rb") as source, archive.extractfile(entry) as packed:
+                      if file_digest(source, "sha256").digest() != file_digest(packed, "sha256").digest():
+                          raise SystemExit(f"The archive changed binary {relative}")
+          print(f"{bundle.name} {info['CFBundleShortVersionString']}: executable and {len(links)} symbolic links verified")
+          PY
         env:
           ARTIFACT: ${{ matrix.artifact }}
           COPYFILE_DISABLE: "1" # no AppleDouble `._` files in the archive
