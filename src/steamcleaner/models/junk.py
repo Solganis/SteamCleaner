@@ -4,10 +4,13 @@ from datetime import date
 from pathlib import Path
 from typing import Final
 
+from steamcleaner.platform.base import FileAllocation
+
 
 class JunkCategory(enum.StrEnum):
     REDISTRIBUTABLE = "redistributable"
     SHADER_CACHE = "shader_cache"
+    LAUNCHER_CACHE = "launcher_cache"
     CRASH_DUMP = "crash_dump"
     OLD_LOG = "old_log"
     CROSS_PLATFORM = "cross_platform"
@@ -28,6 +31,20 @@ class EntryLocation:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class EntryAllocation:
+    exclusive_bytes: int
+    hard_links: tuple[FileAllocation, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class GameIdentity:
+    name: str
+    root: Path
+    library: Path
+    app_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class JunkEntry:
     path: Path
     category: JunkCategory
@@ -37,7 +54,10 @@ class JunkEntry:
     game_root: Path | None = None
     display_name: str | None = None
     last_written: date | None = None
+    game: GameIdentity | None = field(default=None, compare=False)
+    is_shared: bool = field(default=False, compare=False)
     location: EntryLocation | None = field(default=None, compare=False, repr=False)
+    allocation: EntryAllocation | None = field(default=None, compare=False, repr=False)
 
     @property
     def size_mb(self) -> float:

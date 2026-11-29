@@ -290,7 +290,7 @@ class TestEpicWebcache:
         webcache.mkdir(parents=True)
         (webcache / "cache_data.bin").write_bytes(b"\x00" * 4096)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
         assert_that(cache[0].size_bytes).is_equal_to(4096)
 
@@ -301,7 +301,7 @@ class TestEpicWebcache:
         webcache.mkdir(parents=True)
         (webcache / "data.bin").write_bytes(b"\x00" * 2048)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
         assert_that(str(cache[0].path)).contains("webcache_4430")
 
@@ -314,7 +314,7 @@ class TestEpicWebcache:
             cache_dir.mkdir(parents=True)
             (cache_dir / "data.bin").write_bytes(b"\x00" * 1024)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(3)
 
     def test_deduplicates_webcache_across_data_dirs(self, tmp_path: Path):
@@ -330,7 +330,7 @@ class TestEpicWebcache:
         client = EpicClient(platform, ExclusionRegistry())
         with patch.object(client, "_launcher_data_dirs", return_value=[data_dir, data_dir]):
             entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
 
     def test_ignores_empty_webcache(self, tmp_path: Path):
@@ -339,14 +339,14 @@ class TestEpicWebcache:
         webcache = home / ".local" / "share" / "EpicGamesLauncher" / "Saved" / "webcache"
         webcache.mkdir(parents=True)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(0)
 
     def test_ignores_empty_macos_cache(self, tmp_path: Path):
         _platform, client = _make_epic_env(tmp_path)
         macos_cache = tmp_path / "home" / "Library" / "Caches" / "com.epicgames.EpicGamesLauncher"
         macos_cache.mkdir(parents=True)
-        cache = [entry for entry in client.scan_junk() if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in client.scan_junk() if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(0)
 
 

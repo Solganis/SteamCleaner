@@ -235,9 +235,16 @@ def _find_install_dir(app_states: list[VdfPairs], library: Path) -> Path | None:
     return install_dirs[0] if len({str(install_dir) for install_dir in install_dirs}) == 1 else None
 
 
-def read_install_dir(manifest_path: Path, library: Path) -> Path | None:
-    """Return the game directory an app manifest describes, or None when it names no one game."""
-    return _find_install_dir(_read_app_states(manifest_path), library)
+def read_install_dir(manifest_path: Path, library: Path, *, app_id: int | None = None) -> Path | None:
+    """Return the directory described by the manifest, requiring one matching AppID when supplied."""
+    app_states = _read_app_states(manifest_path)
+    if app_id is not None and (
+        len(app_states) != 1
+        or _values(app_states[0], "appid") != [str(app_id)]
+        or len(_values(app_states[0], "installdir")) != 1
+    ):
+        return None
+    return _find_install_dir(app_states, library)
 
 
 def read_game_scripts(manifest_path: Path, library: Path) -> GameScripts | None:

@@ -11,15 +11,19 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
-def platform_with_a_trash():
+def platform_with_a_trash(tmp_path: Path):
     """Keep the dialogs from reading how the Recycle Bin of the machine that runs the tests is set."""
-    with patch("steamcleaner.ui.gui.app.create_adapter", return_value=FakePlatformAdapter()):
+    with (
+        patch("steamcleaner.ui.gui.app.create_adapter", return_value=FakePlatformAdapter(home_dir=tmp_path)),
+        patch("steamcleaner.utils.config._config_path", return_value=tmp_path / "config.toml"),
+    ):
         yield
 
 
 @pytest.fixture
 def fake_page() -> MagicMock:
     page = MagicMock()
+    page.overlay = []
     page.theme_mode = None
     page.window = MagicMock()
     page.window.width = 1024

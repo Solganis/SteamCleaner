@@ -24,7 +24,10 @@ def _make_event(event_type: ft.WindowEventType) -> MagicMock:
 class TestWindowPositionPersistence:
     def test_saves_position_on_moved(self, tmp_path: Path, fake_page: MagicMock):
         config_path = tmp_path / "config.toml"
-        with patch("steamcleaner.utils.config._config_path", return_value=config_path):
+        with (
+            patch("steamcleaner.utils.config._config_path", return_value=config_path),
+            patch.object(ft.context, "disable_auto_update"),
+        ):
             gui = SteamCleanerGUI(fake_page)
             gui._initialized = True
 
@@ -42,7 +45,10 @@ class TestWindowPositionPersistence:
 
     def test_saves_size_on_resized(self, tmp_path: Path, fake_page: MagicMock):
         config_path = tmp_path / "config.toml"
-        with patch("steamcleaner.utils.config._config_path", return_value=config_path):
+        with (
+            patch("steamcleaner.utils.config._config_path", return_value=config_path),
+            patch.object(ft.context, "disable_auto_update") as disable_auto_update,
+        ):
             gui = SteamCleanerGUI(fake_page)
             gui._initialized = True
 
@@ -52,6 +58,8 @@ class TestWindowPositionPersistence:
             fake_page.window.top = 100
 
             gui.on_window_event(_make_event(ft.WindowEventType.RESIZED))
+            disable_auto_update.assert_called_once()
+            fake_page.update.assert_not_called()
             assert isinstance(gui._geometry_save_timer, Timer)
             gui._geometry_save_timer.join()
 
@@ -83,13 +91,27 @@ class TestWindowPositionPersistence:
 
     def test_ignores_irrelevant_events(self, tmp_path: Path, fake_page: MagicMock):
         config_path = tmp_path / "config.toml"
-        with patch("steamcleaner.utils.config._config_path", return_value=config_path):
+        with (
+            patch("steamcleaner.utils.config._config_path", return_value=config_path),
+            patch.object(ft.context, "disable_auto_update"),
+        ):
             gui = SteamCleanerGUI(fake_page)
             gui._initialized = True
 
             gui.on_window_event(_make_event(ft.WindowEventType.FOCUS))
 
             assert_that(get_value("window", "left")).is_none()
+
+    def test_viewport_resize_suppresses_the_automatic_page_patch(self, tmp_path: Path, fake_page: MagicMock):
+        with (
+            patch("steamcleaner.utils.config._config_path", return_value=tmp_path / "config.toml"),
+            patch.object(ft.context, "disable_auto_update") as disable_auto_update,
+        ):
+            SteamCleanerGUI(fake_page)
+            fake_page.on_resize()
+
+        disable_auto_update.assert_called_once()
+        fake_page.update.assert_not_called()
 
 
 class TestThemePersistence:
@@ -133,7 +155,9 @@ class TestScanCancelCycles:
     def test_scan_sets_stop_state(self, gui: SteamCleanerGUI):
         self._start_scan(gui)
         assert_that(gui._cancel_event).is_not_none()
-        assert_that(gui._scan_button.content).is_equal_to(t("stop"))
+        caption = gui._scan_button.content
+        assert isinstance(caption, ft.Text)
+        assert_that(caption.value).is_equal_to(t("stop"))
 
     def test_second_click_cancels(self, gui: SteamCleanerGUI):
         self._start_scan(gui)
@@ -146,7 +170,9 @@ class TestScanCancelCycles:
         gui._reset_scan_ui()
 
         assert_that(gui._cancel_event).is_none()
-        assert_that(gui._scan_button.content).is_equal_to(t("scan"))
+        caption = gui._scan_button.content
+        assert isinstance(caption, ft.Text)
+        assert_that(caption.value).is_equal_to(t("scan"))
         assert_that(gui._progress.opacity).is_equal_to(0)
 
     def test_multiple_cancel_cycles_keep_working(self, gui: SteamCleanerGUI):
@@ -170,4 +196,6 @@ class TestScanCancelCycles:
         self._start_scan(gui)
         assert isinstance(gui._cancel_event, Event)
         assert_that(gui._cancel_event.is_set()).is_false()
-        assert_that(gui._scan_button.content).is_equal_to(t("stop"))
+        caption = gui._scan_button.content
+        assert isinstance(caption, ft.Text)
+        assert_that(caption.value).is_equal_to(t("stop"))

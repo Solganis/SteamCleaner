@@ -1,10 +1,8 @@
 import logging
-import os
 import shutil
-import stat
 from collections.abc import Callable, Collection
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from hashlib import file_digest
 from typing import TYPE_CHECKING
 
 from steamcleaner.models.junk import GUARDED_CATEGORIES, INSTALLER_CATEGORIES, JunkEntry
@@ -14,17 +12,22 @@ from steamcleaner.scanner.exclusions import ExclusionRegistry
 from steamcleaner.utils.fs import (
     is_gone,
     is_reparse_point,
-    is_reparse_stat,
     locate_entry,
     measure_files,
+    open_verified_file,
     reclaimable_allocation,
+    walk_verified_tree,
 )
 from steamcleaner.utils.installers import redistributable_label
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from steamcleaner.cleaner.save_backups import SaveBackupStore
     from steamcleaner.models.junk import EntryLocation
     from steamcleaner.models.scan_result import ScanResult
-    from steamcleaner.platform.base import PlatformAdapter
+    from steamcleaner.platform.base import FileAllocation, PlatformAdapter
 
 _logger = logging.getLogger(__name__)
 
@@ -48,12 +51,109 @@ class _Removal:
     for_good: bool = False
 
 
+@dataclass(slots=True, kw_only=True)
+class _RemovedLinks:
+    required: int = 0
+    allocated: int
+    permanent: int = 0
+    trashed: int = 0
+
+
+class _RemovedSpace:
+    def __init__(self, *, dry_run: bool) -> None:
+        self.freed = 0
+        self.trashed = 0
+        self._dry_run = dry_run
+        self._linked: dict[tuple[int, int], _RemovedLinks] = {}
+        self._fingerprints: dict[tuple[int, int], tuple[EntryLocation, bytes]] = {}
+        self._file_ids: dict[tuple[int, int], tuple[int, int]] = {}
+
+    def needs_content_check(self, location: EntryLocation) -> bool:
+        file_id = self._file_ids.get((location.device, location.inode))
+        return file_id is not None and file_id in self._linked
+
+    def remember_shared_content(self, measured: dict[Path, FileAllocation] | None) -> bool:
+        if self._dry_run or measured is None:
+            return False
+        attempted = False
+        for path, allocation in measured.items():
+            if allocation.link_count <= 1 or allocation.file_id in self._fingerprints:
+                continue
+            attempted = True
+            try:
+                location = locate_entry(path)
+                self._file_ids[location.device, location.inode] = allocation.file_id
+                with open_verified_file(location) as stream:
+                    self._fingerprints[allocation.file_id] = (location, file_digest(stream, "sha256").digest())
+            except OSError as error:
+                self._fingerprints.pop(allocation.file_id, None)
+                _logger.debug("Cannot verify shared file before cleanup: %s", error)
+        return attempted
+
+    def saw_link_removal(self, allocation: FileAllocation, expected: EntryLocation, live: EntryLocation) -> bool:
+        links = self._linked.get(allocation.file_id)
+        proof = self._fingerprints.get(allocation.file_id)
+        if links is None or proof is None or allocation.link_count + links.permanent != links.required:
+            return False
+        earlier, digest = proof
+        if (earlier.device, earlier.inode, earlier.file_state) != (
+            expected.device,
+            expected.inode,
+            expected.file_state,
+        ):
+            return False
+        with open_verified_file(live) as stream:
+            return file_digest(stream, "sha256").digest() == digest
+
+    def record(self, removal: _Removal, measured: dict[Path, FileAllocation] | None, size: int) -> None:
+        if measured is None:
+            if removal.failure is None:
+                self._credit(size, in_trash=removal.in_trash)
+            return
+        if removal.failure is None:
+            self._record_allocations(measured.values(), in_trash=removal.in_trash)
+        elif removal.for_good:
+            self._record_allocations(
+                (allocation for path, allocation in measured.items() if is_gone(path)), in_trash=False
+            )
+
+    def _credit(self, allocated: int, *, in_trash: bool) -> None:
+        if in_trash:
+            self.trashed += allocated
+        else:
+            self.freed += allocated
+
+    def _record_allocations(self, allocations: Iterable[FileAllocation], *, in_trash: bool) -> None:
+        groups: dict[tuple[int, int], list[FileAllocation]] = {}
+        for allocation in allocations:
+            if allocation.link_count > 1 or allocation.file_id in self._linked:
+                groups.setdefault(allocation.file_id, []).append(allocation)
+            else:
+                self._credit(allocation.allocated_bytes, in_trash=in_trash)
+        for file_id, group in groups.items():
+            allocated = min(allocation.allocated_bytes for allocation in group)
+            links = self._linked.setdefault(file_id, _RemovedLinks(allocated=allocated))
+            links.allocated = min(links.allocated, allocated)
+            remaining = max(allocation.link_count for allocation in group)
+            observed_links = remaining if self._dry_run else remaining + links.permanent
+            links.required = max(links.required, observed_links)
+            if in_trash:
+                links.trashed += len(group)
+            else:
+                links.permanent += len(group)
+            if links.permanent + links.trashed == links.required:
+                self._credit(links.allocated, in_trash=links.trashed > 0)
+                del self._linked[file_id]
+                self._fingerprints.pop(file_id, None)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CleanStats:
     """Outcome of a clean, or what a dry run would do.
 
     trashed counts the deleted entries the trash holds. bytes_trashed stays on disk until the trash is emptied,
     bytes_freed is what was deleted for good. A failed move to the trash adds to neither.
+    skipped includes failed; failed counts errors during inspection or removal.
     """
 
     deleted: int = 0
@@ -62,6 +162,7 @@ class CleanStats:
     errors: list[str] = field(default_factory=list)
     bytes_freed: int = 0
     bytes_trashed: int = 0
+    failed: int = 0
 
 
 class CleanEngine:
@@ -74,6 +175,7 @@ class CleanEngine:
         platform: PlatformAdapter | None = None,
         still_offered: Callable[[JunkEntry], bool] | None = None,
         delete_for_good: Collection[Path] = (),
+        save_backups: SaveBackupStore | None = None,
     ) -> None:
         self._use_trash = use_trash
         self._dry_run = dry_run
@@ -83,6 +185,7 @@ class CleanEngine:
         self._exclusions = exclusions or ExclusionRegistry()
         self._platform = platform
         self._trash = platform or create_adapter()
+        self._save_backups = save_backups
 
     def clean(self, result: ScanResult, callback: CleanCallback | None = None) -> CleanStats:
         """Delete every entry of result, parents first. A dry run only reports.
@@ -94,9 +197,9 @@ class CleanEngine:
         deleted = 0
         trashed = 0
         skipped = 0
+        failed = 0
         errors: list[str] = []
-        bytes_freed = 0
-        bytes_trashed = 0
+        space = _RemovedSpace(dry_run=self._dry_run)
         went_to_trash: dict[Path, bool] = {}
 
         def refuse(entry: JunkEntry, reason: str) -> None:
@@ -141,14 +244,15 @@ class CleanEngine:
                 location = locate_entry(entry.path, entry.game_root if entry.location else None)
             except OSError as error:
                 refuse(entry, str(error))
+                failed += 1
                 continue
-            if entry.location is not None and entry.location != location:
+            if not self._matches_scan_location(entry.location, location, space):
                 refuse(entry, "Skipped, path changed since the scan")
                 continue
 
-            measured = None if self._platform is None else measure_files(location.resolved_path, self._platform)
+            measured = self._measure(entry, location)
             size_bytes = entry.size_bytes if measured is None else reclaimable_allocation(measured.values())
-            removal = self._try_remove(entry, location, size_bytes)
+            removal = self._try_remove(entry, location, size_bytes, measured, space)
             failure, in_trash = removal.failure, removal.in_trash
             if isinstance(failure, _NoLongerOfferedError):
                 refuse(entry, str(failure))
@@ -163,23 +267,13 @@ class CleanEngine:
                 )
                 deleted += 1
                 trashed += in_trash
-                removed_bytes = size_bytes
                 went_to_trash[entry.path] = in_trash
             else:
                 _logger.error("Failed to delete %s: %s", entry.path, failure)
                 skipped += 1
+                failed += 1
                 errors.append(f"{entry.path}: {failure}")
-                removed_bytes = (
-                    0
-                    if measured is None or not removal.for_good
-                    else reclaimable_allocation(
-                        allocation for file_path, allocation in measured.items() if is_gone(file_path)
-                    )
-                )
-            if in_trash:
-                bytes_trashed += removed_bytes
-            else:
-                bytes_freed += removed_bytes
+            space.record(removal, measured, size_bytes)
             if callback:
                 callback(entry, failure is None)
 
@@ -188,17 +282,37 @@ class CleanEngine:
             "Dry run complete, would remove" if self._dry_run else "Clean complete",
             deleted,
             skipped,
-            bytes_trashed,
-            bytes_freed,
+            space.trashed,
+            space.freed,
         )
         return CleanStats(
             deleted=deleted,
             trashed=trashed,
             skipped=skipped,
             errors=errors,
-            bytes_freed=bytes_freed,
-            bytes_trashed=bytes_trashed,
+            bytes_freed=space.freed,
+            bytes_trashed=space.trashed,
+            failed=failed,
         )
+
+    def _matches_scan_location(self, expected: EntryLocation | None, live: EntryLocation, space: _RemovedSpace) -> bool:
+        if expected is None or (expected == live and not space.needs_content_check(live)):
+            return True
+        if expected.file_state is None or live.file_state is None:
+            return False
+        size, _, modified = live.file_state
+        if replace(live, file_state=(size, expected.file_state[1], modified)) != expected:
+            return False
+        try:
+            allocation = self._trash.file_allocation(live.resolved_path)
+            return space.saw_link_removal(allocation, expected, live)
+        except OSError:
+            return False
+
+    def _measure(self, entry: JunkEntry, location: EntryLocation) -> dict[Path, FileAllocation] | None:
+        if self._platform is None and entry.allocation is None:
+            return None
+        return measure_files(location.resolved_path, self._trash)
 
     def _forecast(self, path: Path, size_bytes: int) -> _Removal:
         if not self._use_trash:
@@ -213,6 +327,8 @@ class CleanEngine:
         root = location.resolved_path
         if self._exclusions.is_excluded(root):
             raise OSError(f"Skipped protected path: {root}")
+        if self._save_backups is not None and self._save_backups.overlaps(root):
+            raise OSError(f"Skipped save backup storage: {root}")
         scope = entry.game_root.resolve(strict=True) if entry.game_root is not None else root.parent
         if root.is_mount() or any(
             mount.is_relative_to(root) or (root.is_relative_to(mount) and mount.is_relative_to(scope))
@@ -223,22 +339,12 @@ class CleanEngine:
             return
         if entry.category in INSTALLER_CATEGORIES:
             raise OSError(f"Rescan to select individual installers: {entry.path}")
-        folders = [root]
-        while folders:
-            folder = folders.pop()
-            with os.scandir(folder) as children:
-                for child in children:
-                    path = Path(child.path)
-                    path_stat = path.lstat()
-                    if is_reparse_stat(path_stat) or path_stat.st_dev != location.device:
-                        raise OSError(f"Skipped link or mount inside selection: {path}")
-                    original = entry.path / path.relative_to(root)
-                    if path.match("steamapps/appmanifest_*.acf"):
-                        raise _NoLongerOfferedError("Skipped, no longer confirmed as junk")
-                    if self._exclusions.is_excluded(path) or self._exclusions.is_excluded(original):
-                        raise OSError(f"Skipped protected path inside selection: {path}")
-                    if stat.S_ISDIR(path_stat.st_mode):
-                        folders.append(path)
+        for path, _ in walk_verified_tree(root, location.device):
+            original = entry.path / path.relative_to(root)
+            if path.match("steamapps/appmanifest_*.acf"):
+                raise _NoLongerOfferedError("Skipped, no longer confirmed as junk")
+            if self._exclusions.is_excluded(path) or self._exclusions.is_excluded(original):
+                raise OSError(f"Skipped protected path inside selection: {path}")
 
     def _verify_location(self, entry: JunkEntry, location: EntryLocation) -> None:
         if is_reparse_point(entry.path):
@@ -256,9 +362,18 @@ class CleanEngine:
             self._verify_tree(entry, location)
         self._verify_location(entry, location)
 
-    def _try_remove(self, entry: JunkEntry, location: EntryLocation, size_bytes: int) -> _Removal:
+    def _try_remove(
+        self,
+        entry: JunkEntry,
+        location: EntryLocation,
+        size_bytes: int,
+        measured: dict[Path, FileAllocation] | None,
+        space: _RemovedSpace,
+    ) -> _Removal:
         try:
             self._verify_removal(entry, location)
+            if space.remember_shared_content(measured):
+                self._verify_removal(entry, location)
         except OSError as error:
             return _Removal(failure=error)
         if self._dry_run:

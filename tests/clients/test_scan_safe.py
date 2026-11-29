@@ -6,6 +6,7 @@ from assertpy import assert_that
 from helpers import FakePlatformAdapter, ListedEntriesClient
 
 from steamcleaner.models.junk import JunkCategory, JunkEntry
+from steamcleaner.models.scan_result import ScanResult
 from steamcleaner.scanner.exclusions import ExclusionRegistry
 from steamcleaner.utils.fs import locate_entry
 
@@ -23,6 +24,25 @@ def _entry(path: Path, claimed_size: int) -> JunkEntry:
 
 
 class TestScanSafeSizes:
+    def test_overlapping_entries_do_not_double_count_a_shared_link(self, tmp_path: Path):
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        first = cache / "first.dmp"
+        first.write_bytes(b"x" * 100)
+        second = tmp_path / "second.dmp"
+        os.link(first, second)
+        client = ListedEntriesClient(
+            FakePlatformAdapter(),
+            ExclusionRegistry(),
+            [_entry(cache, 100), _entry(first, 100), _entry(second, 100)],
+        )
+
+        entries = list(client.scan_safe(include_shared=True))
+
+        assert_that(len(entries)).is_equal_to(3)
+        assert_that(ScanResult(entries=entries[:2]).total_bytes).is_equal_to(0)
+        assert_that(ScanResult(entries=entries).total_bytes).is_equal_to(100)
+
     def test_does_not_refresh_the_identity_of_an_already_discovered_file(self, tmp_path: Path):
         path = tmp_path / "game.log"
         path.write_bytes(b"old log")

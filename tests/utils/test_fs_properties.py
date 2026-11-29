@@ -4,8 +4,8 @@ from hypothesis import strategies as st
 
 from steamcleaner.utils.fs import format_size
 
-_UNIT_MULTIPLIER = {"KB": 1024**1, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
-_ALL_SUFFIXES = (" B", " KB", " MB", " GB", " TB")
+_UNIT_MULTIPLIER = {"KiB": 1024**1, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}
+_ALL_SUFFIXES = (" B", " KiB", " MiB", " GiB", " TiB")
 
 
 class TestFormatSizeProperties:

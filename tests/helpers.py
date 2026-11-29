@@ -5,12 +5,14 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from steamcleaner.clients.base import GameClient
+from steamcleaner.platform import create_adapter
 from steamcleaner.platform.base import FileAllocation, PlatformAdapter, TrashRefusedError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterator
+    from pathlib import PurePosixPath
 
-    from steamcleaner.models.junk import JunkEntry
+    from steamcleaner.models.junk import EntryLocation, JunkEntry
     from steamcleaner.scanner.exclusions import ExclusionRegistry
     from steamcleaner.utils.vdf import VdfDict
 
@@ -112,6 +114,41 @@ class FakePlatformAdapter(PlatformAdapter):
             link_count=file_stat.st_nlink,
         )
 
+    def create_backup_file(self, path: Path) -> int:
+        return create_adapter().create_backup_file(path)
+
+    def publish_backup(self, descriptor: int, destination: Path, store: EntryLocation) -> None:
+        create_adapter().publish_backup(descriptor, destination, store)
+
+    def verify_backup_name(self, observed: EntryLocation, store: EntryLocation) -> None:
+        create_adapter().verify_backup_name(observed, store)
+
+    def synchronize_backup(self, destination: Path, store: EntryLocation) -> None:
+        create_adapter().synchronize_backup(destination, store)
+
+    def quarantine_backup(self, destination: Path, descriptor: int, store: EntryLocation) -> None:
+        create_adapter().quarantine_backup(destination, descriptor, store)
+
+    def move_backup(
+        self,
+        observed: EntryLocation,
+        store: EntryLocation,
+        destination: Path,
+        target: EntryLocation,
+        digest: str,
+        *,
+        require_posix_private: bool = False,
+    ) -> None:
+        create_adapter().move_backup(
+            observed, store, destination, target, digest, require_posix_private=require_posix_private
+        )
+
+    def remove_backup(self, observed: EntryLocation, store: EntryLocation, digest: str) -> None:
+        create_adapter().remove_backup(observed, store, digest)
+
+    def publish_restored_file(self, staged: Path, target: EntryLocation, relative: PurePosixPath) -> None:
+        create_adapter().publish_restored_file(staged, target, relative)
+
 
 class ListedEntriesClient(GameClient):
     """Client whose scan yields the entries it was given and never looks at the cancel flag."""
@@ -162,6 +199,55 @@ def write_app_manifest(library: Path, app_id: int, install_dir: str, *, install_
     manifest_path = library / "steamapps" / f"appmanifest_{app_id}.acf"
     manifest_path.write_text(serialize_vdf({"AppState": app_state}), encoding="utf-8")
     return manifest_path
+
+
+STEAM_APPINFO_KEYS = b"appinfo\0common\0name\0config\0installdir\0"
+
+
+def steam_appinfo_payload(directory: str, name: str | None = "Example game") -> bytes:
+    common = struct.pack("<BIBI", 0, 1, 1, 2) + name.encode() + b"\0\x08" if name is not None else b""
+    config = struct.pack("<BIBI", 0, 3, 1, 4) + directory.encode() + b"\0\x08"
+    return struct.pack("<BI", 0, 0) + common + config + b"\x08\x08"
+
+
+def write_steam_appinfo(cache: Path, records: dict[int, bytes], *, shard: str | None = None) -> Path:
+    if shard is None:
+        entries = b"".join(
+            struct.pack("<II", app_id, 60 + len(payload)) + bytes(60) + payload for app_id, payload in records.items()
+        ) + bytes(4)
+        data = struct.pack("<IIQ", 0x07564429, 1, 16 + len(entries)) + entries
+        data += struct.pack("<I", 5) + STEAM_APPINFO_KEYS
+        path = cache / "appinfo.vdf"
+    else:
+        index = bytearray()
+        entries = b""
+        for app_id, payload in records.items():
+            record = bytes(20) + payload
+            index.extend(struct.pack("<IIII", app_id, len(entries), len(record), 37) + bytes(37))
+            entries += record
+        data = (
+            struct.pack(
+                "<11I",
+                0x0756442A,
+                1,
+                int(shard, 16),
+                256,
+                len(records),
+                len(index),
+                5,
+                len(STEAM_APPINFO_KEYS),
+                len(entries),
+                0,
+                0,
+            )
+            + index
+            + STEAM_APPINFO_KEYS
+            + entries
+        )
+        path = cache / "appinfo" / f"appinfo_{shard}.vdf"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
 
 
 def record_completed_steam_step(platform: FakePlatformAdapter, library: Path, installer: Path, app_id: int) -> None:

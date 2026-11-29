@@ -2,14 +2,19 @@ import logging
 import os
 import shutil
 import stat
+from contextlib import contextmanager
+from dataclasses import replace
+from io import BufferedReader, FileIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from steamcleaner.models.junk import EntryLocation
+from steamcleaner.models.junk import EntryAllocation, EntryLocation
+from steamcleaner.scanner.report import record_scan_issue
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Generator, Iterable, Iterator
 
+    from steamcleaner.models.junk import JunkEntry
     from steamcleaner.platform.base import FileAllocation, PlatformAdapter
 
 _logger = logging.getLogger(__name__)
@@ -75,6 +80,26 @@ def _file_state(details: os.stat_result) -> tuple[int, int, int]:
     return details.st_size, details.st_ctime_ns, details.st_mtime_ns
 
 
+def _opened_file_state(location: EntryLocation, stream: BufferedReader[FileIO]) -> tuple[int, int, int]:
+    details = os.fstat(stream.fileno())
+    path = location.resolved_path
+    if (details.st_dev, details.st_ino) != (location.device, location.inode) or locate_entry(path) != location:
+        raise OSError(f"File changed since review: {path}")
+    return _file_state(details)
+
+
+@contextmanager
+def open_verified_file(location: EntryLocation) -> Generator[BufferedReader[FileIO]]:
+    """Read the same file that was located and reject changes observed while its handle was open."""
+    path = location.resolved_path
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with BufferedReader(FileIO(os.open(path, flags), "r")) as stream:
+        initial = _opened_file_state(location, stream)
+        yield stream
+        if _opened_file_state(location, stream) != initial:
+            raise OSError(f"File changed while open: {path}")
+
+
 def safe_rmtree(path: Path) -> bool:
     """Remove a directory tree, refusing to traverse reparse points."""
     if is_reparse_point(path):
@@ -89,6 +114,22 @@ def walk_files(root: Path) -> Iterator[tuple[Path, int]]:
     return ((path, details.st_size) for path, details in walk_file_stats(root))
 
 
+def walk_verified_tree(root: Path, device: int) -> Iterator[tuple[Path, os.stat_result]]:
+    """Stop on unreadable entries, symlinks, junctions or children on another volume."""
+    folders = [root]
+    while folders:
+        folder = folders.pop()
+        with os.scandir(folder) as children:
+            for child in children:
+                path = Path(child.path)
+                details = path.lstat()
+                if is_reparse_stat(details) or details.st_dev != device:
+                    raise OSError(f"Skipped link or mount inside selection: {path}")
+                yield path, details
+                if stat.S_ISDIR(details.st_mode):
+                    folders.append(path)
+
+
 def walk_file_stats(
     root: Path, *, identify: Callable[[Path], bool] | None = None
 ) -> Iterator[tuple[Path, os.stat_result]]:
@@ -97,6 +138,7 @@ def walk_file_stats(
         scanner = os.scandir(root)
     except OSError as scan_error:
         _logger.debug("Cannot scan directory %s: %s", root, scan_error)
+        record_scan_issue(root, str(scan_error))
         return
     with scanner:
         for entry in scanner:
@@ -115,6 +157,7 @@ def walk_file_stats(
                         yield path, entry_stat
             except OSError as file_error:
                 _logger.debug("Error accessing %s: %s", entry.path, file_error)
+                record_scan_issue(Path(entry.path), str(file_error))
                 continue
 
 
@@ -136,17 +179,45 @@ def measure_files(path: Path, platform: PlatformAdapter) -> dict[Path, FileAlloc
     return allocations
 
 
-def reclaimable_allocation(allocations: Iterable[FileAllocation]) -> int:
-    """Sum what deleting the measured files gives back. A hard-linked file counts when all its links are measured."""
-    total = 0
-    linked_files: dict[tuple[int, int], tuple[int, int]] = {}
+def _split_allocation(allocations: Iterable[FileAllocation]) -> EntryAllocation:
+    exclusive = 0
+    hard_links: list[FileAllocation] = []
     for allocation in allocations:
         if allocation.link_count <= 1:
-            total += allocation.allocated_bytes
-            continue
-        links_missing, _ = linked_files.get(allocation.file_id, (allocation.link_count, 0))
-        linked_files[allocation.file_id] = (links_missing - 1, allocation.allocated_bytes)
-    return total + sum(allocated for links_missing, allocated in linked_files.values() if links_missing == 0)
+            exclusive += allocation.allocated_bytes
+        elif allocation.allocated_bytes:
+            hard_links.append(allocation)
+    return EntryAllocation(exclusive_bytes=exclusive, hard_links=tuple(hard_links))
+
+
+def reclaimable_hard_links(allocations: Iterable[FileAllocation]) -> dict[tuple[int, int], int]:
+    """Return one allocation per file whose hard links are all accounted for."""
+    linked_files: dict[tuple[int, int], tuple[int, int, int]] = {}
+    for allocation in allocations:
+        expected, measured, allocated = linked_files.get(
+            allocation.file_id, (allocation.link_count, 0, allocation.allocated_bytes)
+        )
+        linked_files[allocation.file_id] = (
+            max(expected, allocation.link_count),
+            measured + 1,
+            min(allocated, allocation.allocated_bytes),
+        )
+    return {
+        file_id: allocated for file_id, (expected, measured, allocated) in linked_files.items() if measured == expected
+    }
+
+
+def reclaimable_allocation(allocations: Iterable[FileAllocation]) -> int:
+    """Sum what deleting the measured files gives back. A hard-linked file counts when all its links are measured."""
+    allocation = _split_allocation(allocations)
+    return allocation.exclusive_bytes + sum(reclaimable_hard_links(allocation.hard_links).values())
+
+
+def size_entry(entry: JunkEntry, location: EntryLocation, platform: PlatformAdapter) -> JunkEntry:
+    """Measure standalone bytes and retain hard links for totals across entries."""
+    allocation = _split_allocation(measure_files(location.resolved_path, platform).values())
+    size = allocation.exclusive_bytes + sum(reclaimable_hard_links(allocation.hard_links).values())
+    return replace(entry, location=location, size_bytes=size, allocation=allocation if allocation.hard_links else None)
 
 
 def disk_usage(path: Path, platform: PlatformAdapter) -> int:
@@ -161,6 +232,8 @@ def list_subdirs(path: Path) -> list[Path]:
         scanner = os.scandir(path)
     except OSError as scan_error:
         _logger.debug("Cannot scan directory %s: %s", path, scan_error)
+        if not isinstance(scan_error, FileNotFoundError):
+            record_scan_issue(path, str(scan_error))
         return result
     with scanner:
         for entry in scanner:
@@ -169,6 +242,7 @@ def list_subdirs(path: Path) -> list[Path]:
                     result.append(Path(entry.path))
             except OSError as dir_error:
                 _logger.debug("Error accessing %s: %s", entry.path, dir_error)
+                record_scan_issue(Path(entry.path), str(dir_error))
                 continue
     return result
 
@@ -177,8 +251,8 @@ def format_size(size_bytes: int) -> str:
     if size_bytes < 1024:
         return f"{size_bytes} B"
     value = float(size_bytes)
-    for unit in ("KB", "MB", "GB", "TB"):
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
         value /= 1024
-        if value < 1024 or unit == "TB":
+        if value < 1024 or unit == "TiB":
             return f"{value:.1f} {unit}"
     return f"{size_bytes} B"  # pragma: no cover  # unreachable: TB iteration always returns

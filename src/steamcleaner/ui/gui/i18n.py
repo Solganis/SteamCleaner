@@ -56,10 +56,15 @@ def get_lang() -> str:
     return _current_lang
 
 
-def t(key: str, **kwargs: str | int) -> str:
-    text = _get_translations(_current_lang).get(key)
+def translate_for(language: str, key: str) -> str:
+    text = _get_translations(language).get(key)
     if text is None:
         text = _get_translations("en").get(key, key)
+    return text
+
+
+def t(key: str, **kwargs: str | int) -> str:
+    text = translate_for(_current_lang, key)
     if kwargs:
         return text.format(**kwargs)
     return text

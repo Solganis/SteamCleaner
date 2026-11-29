@@ -107,7 +107,7 @@ class EaAppClient(GameClient):
                 return
             yield from scan_cache_dir(
                 appdata_local / cache_dir_name / "cache",
-                JunkCategory.SHADER_CACHE,
+                JunkCategory.LAUNCHER_CACHE,
                 self.name,
                 f"{cache_dir_name} cache",
                 lambda: self.cancelled,
@@ -119,7 +119,7 @@ class EaAppClient(GameClient):
                 return
             yield from scan_cache_dir(
                 home / "Library" / "Caches" / bundle_id,
-                JunkCategory.SHADER_CACHE,
+                JunkCategory.LAUNCHER_CACHE,
                 self.name,
                 f"EA App cache ({bundle_id})",
                 lambda: self.cancelled,

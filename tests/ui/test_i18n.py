@@ -73,9 +73,8 @@ class TestTranslationFunction:
         assert_that(result).is_not_empty()
 
     def test_format_parameters(self):
-        result = t("found_items", count=5, size="10 MB")
-        assert_that(result).contains("5")
-        assert_that(result).contains("10 MB")
+        result = t("total_selected", sel_count=2, total_count=5, selected="10 MiB")
+        assert_that(result).is_equal_to("2 of 5 selected · 10 MiB")
 
     def test_missing_key_returns_key_itself(self):
         result = t("nonexistent_key_12345")

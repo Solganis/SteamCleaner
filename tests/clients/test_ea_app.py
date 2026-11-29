@@ -234,7 +234,7 @@ class TestEaLauncherCache:
         cache_dir.mkdir(parents=True)
         (cache_dir / "data.bin").write_bytes(b"\x00" * 4096)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
         assert_that(cache[0].description).is_equal_to("EADesktop cache")
 
@@ -244,7 +244,7 @@ class TestEaLauncherCache:
         cache_dir.mkdir(parents=True)
         (cache_dir / "qml.cache").write_bytes(b"\x00" * 2048)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
         assert_that(cache[0].description).is_equal_to("EALaunchHelper cache")
 
@@ -256,7 +256,7 @@ class TestEaLauncherCache:
             cache_dir.mkdir(parents=True)
             (cache_dir / "data.bin").write_bytes(b"\x00" * 1024)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(2)
 
     def test_ignores_empty_cache(self, tmp_path: Path):
@@ -264,7 +264,7 @@ class TestEaLauncherCache:
         cache_dir = tmp_path / "home" / ".local" / "share" / "EADesktop" / "cache"
         cache_dir.mkdir(parents=True)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(0)
 
 

@@ -121,11 +121,12 @@ class EpicClient(GameClient):
                 if total > 0:
                     yield JunkEntry(
                         path=candidate,
-                        category=JunkCategory.SHADER_CACHE,
+                        category=JunkCategory.LAUNCHER_CACHE,
                         size_bytes=total,
                         client_name=self.name,
                         description="Epic Games Launcher web cache",
                         game_root=data_dir,
+                        is_shared=True,
                     )
 
         macos_cache = self._platform.home() / "Library" / "Caches" / "com.epicgames.EpicGamesLauncher"
@@ -134,9 +135,10 @@ class EpicClient(GameClient):
             if total > 0:
                 yield JunkEntry(
                     path=macos_cache,
-                    category=JunkCategory.SHADER_CACHE,
+                    category=JunkCategory.LAUNCHER_CACHE,
                     size_bytes=total,
                     client_name=self.name,
                     description="Epic Games Launcher cache",
                     game_root=macos_cache,
+                    is_shared=True,
                 )

@@ -222,7 +222,7 @@ class TestGogWebcache:
         webcache.mkdir(parents=True)
         (webcache / "cache.bin").write_bytes(b"\x00" * 4096)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
 
     def test_ignores_empty_webcache(self, tmp_path: Path):
@@ -230,7 +230,7 @@ class TestGogWebcache:
         webcache = tmp_path / "ProgramData" / "GOG.com" / "Galaxy" / "webcache"
         webcache.mkdir(parents=True)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(0)
 
 

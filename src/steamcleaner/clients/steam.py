@@ -2,21 +2,25 @@ import logging
 import math
 import os
 from collections import Counter
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from stat import S_ISDIR
 from typing import TYPE_CHECKING, Final
 
 from steamcleaner.clients.base import GameClient
 from steamcleaner.clients.registry import ClientRegistry
 from steamcleaner.clients.shared import scan_cache_dir, scan_game
+from steamcleaner.clients.steam_appinfo import suggest_app_identity
 from steamcleaner.clients.steam_scripts import (
     InstallerEvidence,
     collect_installer_evidence,
     list_app_manifests,
     read_install_dir,
 )
-from steamcleaner.models.junk import INSTALLER_CATEGORIES, JunkCategory, JunkEntry
-from steamcleaner.utils.fs import dir_size, list_subdirs, locate_entry, walk_files
+from steamcleaner.models.junk import INSTALLER_CATEGORIES, GameIdentity, JunkCategory, JunkEntry
+from steamcleaner.scanner.report import record_scan_issue
+from steamcleaner.utils.fs import dir_size, is_gone, list_subdirs, locate_entry, walk_files
 from steamcleaner.utils.installers import redistributable_label
 from steamcleaner.utils.vdf import load_vdf
 
@@ -24,12 +28,22 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from datetime import date
 
+    from steamcleaner.clients.steam_appinfo import SteamAppIdentity
+    from steamcleaner.models.junk import EntryLocation
     from steamcleaner.platform.base import PlatformAdapter
     from steamcleaner.scanner.exclusions import ExclusionRegistry
 
 _logger = logging.getLogger(__name__)
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+class SteamGameNotInstalledError(OSError):
+    pass
+
+
+class SteamBackupGameMismatchError(OSError):
+    pass
 
 
 def _identify(directory: Path) -> tuple[int, int] | None:
@@ -60,6 +74,8 @@ def parse_library_folders_vdf(path: Path) -> list[Path]:
                     library_path = Path(raw_path)
                     if library_path.is_dir():
                         paths.append(library_path)
+                    else:
+                        record_scan_issue(library_path, "Steam library directory is unavailable")
     return paths
 
 
@@ -157,14 +173,71 @@ class SteamClient(GameClient):
                 paths.extend(list_subdirs(common))
         return paths
 
+    def scan_libraries(self, _games: list[Path], /) -> list[Path]:
+        return self._library_folders()
+
+    def installed_game(self, app_id: int) -> EntryLocation:
+        """Locate a single installed directory for this AppID, including after a library move."""
+        locations: set[EntryLocation] = set()
+        for library in self._library_folders():
+            manifest = library / "steamapps" / f"appmanifest_{app_id}.acf"
+            if is_gone(manifest):
+                continue
+            locate_entry(manifest, library)
+            game = read_install_dir(manifest, library, app_id=app_id)
+            if game is None:
+                raise OSError(f"Invalid Steam manifest for AppID {app_id}: {manifest}")
+            try:
+                mode = game.stat().st_mode
+            except FileNotFoundError:
+                continue
+            if not S_ISDIR(mode):
+                raise OSError(f"Invalid Steam install directory for AppID {app_id}: {game}")
+            locations.add(locate_entry(game, library))
+        if not locations:
+            raise SteamGameNotInstalledError(f"Steam game with AppID {app_id} is not installed")
+        if len(locations) != 1:
+            raise OSError(f"Expected one installed Steam game for AppID {app_id}, found {len(locations)}")
+        return locations.pop()
+
+    def suggest_game(self, directory: Path) -> SteamAppIdentity | None:
+        """Use local Steam metadata to suggest the identity of an uninstalled game's folder."""
+        install = self._find_install_path()
+        return suggest_app_identity(install / "appcache", directory.name) if install is not None else None
+
+    def backup_target(self, app_id: int, source_folder: str, *, archived_app_id: int | None = None) -> EntryLocation:
+        """Allow an AppID without a folder match only when it was stored in the archive."""
+        target = self.installed_game(app_id)
+        suggestion = self.suggest_game(Path(source_folder))
+        if suggestion is not None:
+            matches = suggestion.app_id == app_id
+        else:
+            matches = (
+                app_id == archived_app_id
+                if archived_app_id is not None
+                else target.resolved_path.name.casefold() == source_folder.casefold()
+            )
+        if not matches:
+            raise SteamBackupGameMismatchError(f"AppID {app_id} does not match the archived folder {source_folder}")
+        return target
+
+    @staticmethod
+    def installed_title(app_id: int, target: EntryLocation) -> str:
+        manifest = target.resolved_path.parent.parent / f"appmanifest_{app_id}.acf"
+        state = load_vdf(manifest).get("AppState")
+        name = state.get("name") if isinstance(state, dict) else None
+        return name if isinstance(name, str) and name else target.resolved_path.name
+
     def scan_junk(self) -> Iterator[JunkEntry]:
         for library in self._library_folders():
             if self.cancelled:
                 return
-            yield from self._scan_common(library)
+            names = self._build_appid_map(library)
+            games = self._game_index(library, names)
+            yield from self._scan_common(library, {game.root: game for game in games.values()})
             if self.cancelled:
                 return
-            yield from self._scan_shader_cache(library)
+            yield from self._scan_shader_cache(library, games, names)
 
         install = self._find_install_path()
         if install:
@@ -172,7 +245,7 @@ class SteamClient(GameClient):
                 return
             yield from self._scan_steam_dumps(install)
 
-    def _scan_common(self, library: Path) -> Iterator[JunkEntry]:
+    def _scan_common(self, library: Path, games: dict[Path, GameIdentity]) -> Iterator[JunkEntry]:
         common = library / "steamapps" / "common"
         if not common.is_dir():
             return
@@ -181,14 +254,17 @@ class SteamClient(GameClient):
         for game_dir in list_subdirs(common):
             if self.cancelled:
                 return
+            game = games.get(game_dir) or GameIdentity(name=game_dir.name, root=game_dir, library=library)
             for entry in scan_game(game_dir, self.name, lambda: self.cancelled, include_redistributables=False):
                 if evidence.protects(entry.path):
                     _logger.info("Kept, an install script of Steam may still need it: %s", entry.path)
                     continue
-                yield entry
-            yield from self._scan_finished_installers(game_dir, evidence)
+                yield replace(entry, game=game)
+            for entry in self._scan_finished_installers(game_dir, evidence):
+                yield replace(entry, game=game)
             if game_dir.name in leftovers:
-                yield from self._scan_leftover(game_dir)
+                for entry in self._scan_leftover(game_dir):
+                    yield replace(entry, game=game)
 
     @staticmethod
     def _find_leftover_games(library: Path) -> set[str]:
@@ -318,11 +394,26 @@ class SteamClient(GameClient):
                     appid_map[appid] = name
         return appid_map
 
-    def _scan_shader_cache(self, library: Path) -> Iterator[JunkEntry]:
+    @staticmethod
+    def _game_index(library: Path, names: dict[str, str]) -> dict[str, GameIdentity]:
+        result: dict[str, GameIdentity] = {}
+        for manifest in list_app_manifests(library):
+            app_id = manifest.stem.removeprefix("appmanifest_")
+            if not app_id.isascii() or not app_id.isdecimal() or len(app_id) > 10:
+                continue
+            folder = read_install_dir(manifest, library, app_id=int(app_id))
+            if folder is not None:
+                result[app_id] = GameIdentity(
+                    name=names.get(app_id, folder.name), root=folder, library=library, app_id=app_id
+                )
+        return result
+
+    def _scan_shader_cache(
+        self, library: Path, games: dict[str, GameIdentity], appid_map: dict[str, str]
+    ) -> Iterator[JunkEntry]:
         shader_cache = library / "steamapps" / "shadercache"
         if not shader_cache.is_dir():
             return
-        appid_map = self._build_appid_map(library)
         for app_dir in list_subdirs(shader_cache):
             if self.cancelled:
                 return
@@ -330,6 +421,9 @@ class SteamClient(GameClient):
             if size > 0:
                 app_name = appid_map.get(app_dir.name)
                 appid = f"appid {app_dir.name}"
+                game = games.get(app_dir.name) or GameIdentity(
+                    name=app_name or appid, root=app_dir, library=library, app_id=app_dir.name
+                )
                 yield JunkEntry(
                     path=app_dir,
                     category=JunkCategory.SHADER_CACHE,
@@ -338,6 +432,7 @@ class SteamClient(GameClient):
                     description=f"Steam shader cache of {app_name or appid}",
                     game_root=library,
                     display_name=app_name or appid,
+                    game=game,
                 )
 
     def _scan_steam_dumps(self, install: Path) -> Iterator[JunkEntry]:

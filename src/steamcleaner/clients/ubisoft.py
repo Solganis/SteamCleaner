@@ -99,7 +99,7 @@ class UbisoftClient(GameClient):
             return
         yield from scan_cache_dir(
             launcher_dir / "cache",
-            JunkCategory.SHADER_CACHE,
+            JunkCategory.LAUNCHER_CACHE,
             self.name,
             "Ubisoft Connect cache",
             lambda: self.cancelled,

@@ -215,17 +215,17 @@ class TestToggleSelection:
 class TestSetControlsLocked:
     def test_locked_disables_controls(self, gui: SteamCleanerGUI):
         gui._set_controls_locked(locked=True)
-        assert_that(gui._sort_dropdown.disabled).is_true()
-        assert_that(gui._filter_dropdown.disabled).is_true()
+        assert_that(gui._sort_menu.disabled).is_true()
+        assert_that(gui._filter_menu.disabled).is_true()
         assert_that(gui._search_field.disabled).is_true()
         assert_that(gui._results_list.disabled).is_true()
-        assert_that(gui._results_list.opacity).is_equal_to(0.4)
+        assert_that(gui._results_list.opacity).is_equal_to(1)
 
     def test_unlocked_enables_controls(self, gui: SteamCleanerGUI):
         gui._set_controls_locked(locked=True)
         gui._set_controls_locked(locked=False)
-        assert_that(gui._sort_dropdown.disabled).is_false()
-        assert_that(gui._filter_dropdown.disabled).is_false()
+        assert_that(gui._sort_menu.disabled).is_false()
+        assert_that(gui._filter_menu.disabled).is_false()
         assert_that(gui._search_field.disabled).is_false()
         assert_that(gui._results_list.disabled).is_false()
         assert_that(gui._results_list.opacity).is_equal_to(1.0)
@@ -244,7 +244,7 @@ class TestSetControlsLocked:
         assert_that(gui._select_all_button.disabled).is_true()
 
     def test_select_all_enabled_with_entries(self, gui: SteamCleanerGUI):
-        gui._result = ScanResult(entries=[ENTRY_SMALL])
+        gui._visible_entries = [ENTRY_SMALL]
         gui._set_controls_locked(locked=False)
         assert_that(gui._select_all_button.disabled).is_false()
 
@@ -293,6 +293,13 @@ class TestOnKeyboard:
             gui._on_keyboard(self._make_key_event("A", ctrl=True))
             mock_select.assert_called_once_with(None)
 
+    def test_ctrl_a_on_empty_results_leaves_the_footer_blank(self, gui: SteamCleanerGUI, fake_page: MagicMock):
+        with patch("sys.platform", "win32"):
+            gui._on_keyboard(self._make_key_event("A", ctrl=True))
+
+        assert_that(gui._total_label.value).is_equal_to("")
+        fake_page.update.assert_not_called()
+
     def test_ctrl_a_blocked_during_scan(self, gui: SteamCleanerGUI, monkeypatch):
         monkeypatch.setattr("sys.platform", "linux")
         gui._cancel_event = Event()
@@ -300,11 +307,42 @@ class TestOnKeyboard:
             gui._on_keyboard(self._make_key_event("A", ctrl=True))
             mock_select.assert_not_called()
 
-    def test_keys_ignored_when_text_focused(self, gui: SteamCleanerGUI):
+    @pytest.mark.parametrize(
+        ("platform", "ctrl", "meta", "shift", "alt", "toggles"),
+        [
+            ("win32", True, False, False, False, True),
+            ("linux", True, False, False, False, True),
+            ("darwin", False, True, False, False, True),
+            ("darwin", True, False, False, False, False),
+            ("win32", False, False, False, False, False),
+            ("win32", True, False, True, False, False),
+            ("win32", True, False, False, True, False),
+        ],
+    )
+    def test_theme_shortcut_works_with_search_focused(
+        self,
+        gui: SteamCleanerGUI,
+        monkeypatch,
+        platform: str,
+        ctrl: bool,
+        meta: bool,
+        shift: bool,
+        alt: bool,
+        toggles: bool,
+    ):
+        monkeypatch.setattr("sys.platform", platform)
+        gui._text_input_focused = True
+        event = self._make_key_event("t", ctrl=ctrl, meta=meta)
+        event.shift, event.alt = shift, alt
+        with patch.object(gui, "on_toggle_theme") as toggle_theme:
+            gui._on_keyboard(event)
+        assert_that(toggle_theme.call_count).is_equal_to(int(toggles))
+
+    def test_scan_shortcut_works_when_text_focused(self, gui: SteamCleanerGUI):
         gui._text_input_focused = True
         with patch.object(gui, "on_scan") as mock_scan:
             gui._on_keyboard(self._make_key_event("F5"))
-            mock_scan.assert_not_called()
+            mock_scan.assert_called_once_with(None)
 
     def test_escape_not_blocked_by_text_focus(self, gui: SteamCleanerGUI):
         gui._text_input_focused = True
@@ -379,27 +417,27 @@ class TestRebuildFilterOptions:
     def test_single_category(self, gui: SteamCleanerGUI):
         self._with_entries(gui, [ENTRY_SMALL])
         gui._rebuild_filter_options()
-        keys = [option.key for option in gui._filter_dropdown.options]
+        keys = [option.key for option in gui._filter_menu.items]
         assert_that(keys).is_equal_to(["all", "redistributable"])
 
     def test_multiple_categories_sorted(self, gui: SteamCleanerGUI):
         self._with_entries(gui, [ENTRY_SMALL, ENTRY_MEDIUM, ENTRY_LARGE])
         gui._rebuild_filter_options()
-        keys = [option.key for option in gui._filter_dropdown.options]
+        keys = [option.key for option in gui._filter_menu.items]
         assert_that(keys).is_equal_to(["all", "crash_dump", "redistributable", "shader_cache"])
 
     def test_empty_entries_only_all(self, gui: SteamCleanerGUI):
         self._with_entries(gui, [])
         gui._rebuild_filter_options()
-        assert_that(gui._filter_dropdown.options).is_length(1)
-        assert_that(gui._filter_dropdown.options[0].key).is_equal_to("all")
+        assert_that(gui._filter_menu.items).is_length(1)
+        assert_that(gui._filter_menu.items[0].key).is_equal_to("all")
 
     def test_resets_filter_when_category_gone(self, gui: SteamCleanerGUI):
         self._with_entries(gui, [ENTRY_SMALL])
         gui._category_filter = "shader_cache"
         gui._rebuild_filter_options()
         assert_that(gui._category_filter).is_none()
-        assert_that(gui._filter_dropdown.value).is_equal_to("all")
+        assert_that([item.key for item in gui._filter_menu.items if item.checked]).contains_only("all")
 
     def test_keeps_filter_when_category_present(self, gui: SteamCleanerGUI):
         self._with_entries(gui, [ENTRY_SMALL, ENTRY_MEDIUM])
@@ -447,9 +485,15 @@ class TestUpdateTotals:
         assert_that(gui._total_label.value).contains(t("total_shown", shown=1))
 
     def test_empty_result_disables_select_all(self, gui: SteamCleanerGUI):
+        self._with_state(gui, [ENTRY_SMALL])
+        gui._update_totals()
+        assert_that(gui._total_label.value).is_not_equal_to("")
+
         self._with_state(gui, [])
         gui._update_totals()
+
         assert_that(gui._select_all_button.disabled).is_true()
+        assert_that(gui._total_label.value).is_equal_to("")
 
 
 # test deliberately accesses a protected member
@@ -469,19 +513,43 @@ class TestUpdateEmptyState:
         icon_control, text_control = gui_with_ui._empty_state.controls[1:3]
         assert isinstance(icon_control, ft.Icon)
         assert isinstance(text_control, ft.Text)
+        assert_that(icon_control.visible).is_true()
         assert_that(icon_control.icon).is_equal_to(ft.Icons.FILTER_LIST_OFF)
         assert_that(text_control.value).is_equal_to(t("empty_filter"))
 
-    def test_no_results_shows_search_icon(self, gui_with_ui: SteamCleanerGUI):
-        gui_with_ui._result = ScanResult(entries=[])
-        gui_with_ui._visible_entries = []
-        gui_with_ui._update_empty_state()
-        assert_that(gui_with_ui._empty_state.visible).is_true()
+    def test_before_first_scan_shows_the_lens_only_in_the_button(self, gui_with_ui: SteamCleanerGUI):
         icon_control, text_control = gui_with_ui._empty_state.controls[1:3]
         assert isinstance(icon_control, ft.Icon)
         assert isinstance(text_control, ft.Text)
-        assert_that(icon_control.icon).is_equal_to(ft.Icons.SEARCH_OFF)
+        assert_that(icon_control.visible).is_false()
+        assert_that(gui_with_ui._empty_button.icon).is_equal_to(ft.Icons.SEARCH)
+
+        gui_with_ui._update_empty_state()
+
+        assert_that(gui_with_ui._empty_state.visible).is_true()
+        assert_that(icon_control.visible).is_false()
         assert_that(text_control.value).is_equal_to(t("empty_scan"))
+
+    def test_clear_filters_returns_hidden_selection_to_the_list(self, gui_with_ui: SteamCleanerGUI):
+        gui = gui_with_ui
+        gui._result.entries = [ENTRY_SMALL, ENTRY_LARGE]
+        gui._selected = {ENTRY_SMALL.path}
+        gui._category_filter = ENTRY_LARGE.category.value
+        gui._search_query = "no matching path"
+        gui._search_field.value = gui._search_query
+        gui._refresh_list()
+        assert_that(gui._empty_button.content).is_equal_to(t("clear_filters"))
+        assert_that(gui._select_all_button.disabled).is_true()
+        assert_that(gui._hidden_selection.visible).is_true()
+        assert_that(gui._hidden_selection.value).is_equal_to(t("hidden_selection_one"))
+
+        gui._clear_filters(None)
+
+        assert_that(gui._search_field.value).is_empty()
+        assert_that([item.key for item in gui._filter_menu.items if item.checked]).contains_only("all")
+        assert_that(gui._selected).is_equal_to({ENTRY_SMALL.path})
+        assert_that(gui._empty_state.visible).is_false()
+        assert_that(gui._hidden_selection.visible).is_false()
 
 
 # test deliberately accesses a protected member
@@ -508,14 +576,18 @@ class TestDrainFoundQueue:
         assert_that(gui_with_ui._result.entries).is_length(3)
         assert_that(gui_with_ui._results_list.controls).is_length(3)
 
-    def test_rebuilds_filter_options(self, gui_with_ui: SteamCleanerGUI):
+    def test_waits_until_scan_finishes_to_reset_filters(self, gui_with_ui: SteamCleanerGUI):
         found_queue: queue.Queue[JunkEntry] = queue.Queue()
+        gui_with_ui._category_filter = "shader_cache"
         found_queue.put(ENTRY_SMALL)
+        gui_with_ui._drain_found_queue(found_queue)
+        keys = [option.key for option in gui_with_ui._filter_menu.items]
+        assert_that(keys).is_equal_to(["all"])
+        assert_that(gui_with_ui._category_filter).is_equal_to("shader_cache")
         found_queue.put(ENTRY_MEDIUM)
         gui_with_ui._drain_found_queue(found_queue)
-        keys = [option.key for option in gui_with_ui._filter_dropdown.options]
-        assert_that(keys).contains("redistributable")
-        assert_that(keys).contains("shader_cache")
+        gui_with_ui._rebuild_filter_options()
+        assert_that([option.key for option in gui_with_ui._filter_menu.items]).contains("shader_cache")
 
     def test_updates_progress_label(self, gui_with_ui: SteamCleanerGUI):
         found_queue: queue.Queue[JunkEntry] = queue.Queue()

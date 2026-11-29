@@ -124,6 +124,72 @@ class TestScanEngineCallbacks:
 
 
 class TestCustomPaths:
+    @pytest.mark.parametrize("has_other_link", [False, True])
+    def test_selecting_hard_links_across_games_counts_the_shared_file_once(self, tmp_path: Path, has_other_link: bool):
+        library = tmp_path / "Library"
+        first = library / "First" / "shadercache" / "first.bin"
+        second = library / "Second" / "shadercache" / "second.bin"
+        first.parent.mkdir(parents=True)
+        second.parent.mkdir(parents=True)
+        first.write_bytes(b"x" * 4096)
+        os.link(first, second)
+        if has_other_link:
+            os.link(first, tmp_path / "retained.dmp")
+        found: list[JunkEntry] = []
+
+        scanner = ScanEngine(FakePlatformAdapter(home_dir=tmp_path))
+        result = scanner.scan(custom_paths=[library], on_found=found.append)
+
+        assert_that(result.entries).is_equal_to(found)
+        if has_other_link:
+            assert_that(result.entries).is_empty()
+        else:
+            assert_that({entry.path for entry in found}).is_equal_to({first, second})
+            assert_that([entry.size_bytes for entry in found]).is_equal_to([0, 0])
+            assert_that(ScanResult(entries=found[:1]).total_bytes).is_equal_to(0)
+            assert_that(result.total_bytes).is_equal_to(4096)
+
+    def test_cancel_during_publication_of_linked_candidates(self, tmp_path: Path):
+        library = tmp_path / "Library"
+        game = library / "Game" / "shadercache"
+        game.mkdir(parents=True)
+        first = game / "first.dmp"
+        first.write_bytes(b"x" * 4096)
+        os.link(first, game / "second.dmp")
+        cancel = threading.Event()
+
+        result = ScanEngine(FakePlatformAdapter(home_dir=tmp_path)).scan(
+            custom_paths=[library], cancel=cancel, on_found=lambda _: cancel.set()
+        )
+
+        assert_that(result.entries).is_length(1)
+        assert_that(result.total_bytes).is_equal_to(0)
+
+    def test_linked_candidates_need_no_callback(self, tmp_path: Path):
+        library = tmp_path / "Library"
+        cache = library / "Game" / "shadercache"
+        cache.mkdir(parents=True)
+        first = cache / "first.bin"
+        first.write_bytes(b"x" * 4096)
+        os.link(first, cache / "second.bin")
+
+        result = ScanEngine(FakePlatformAdapter(home_dir=tmp_path)).scan(custom_paths=[library])
+
+        assert_that(result.entries).is_length(2)
+        assert_that(result.total_bytes).is_equal_to(4096)
+
+    def test_zero_allocation_links_are_not_offered(self, tmp_path: Path):
+        library = tmp_path / "Library"
+        cache = library / "Game" / "shadercache"
+        cache.mkdir(parents=True)
+        empty = cache / "empty.bin"
+        empty.touch()
+        os.link(empty, cache / "also-empty.bin")
+
+        result = ScanEngine(FakePlatformAdapter(home_dir=tmp_path)).scan(custom_paths=[library])
+
+        assert_that(result.entries).is_empty()
+
     def test_skips_candidate_that_changed_after_listing(self, tmp_path: Path):
         custom = tmp_path / "Library"
         redist = custom / "Game" / "_CommonRedist"

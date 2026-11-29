@@ -1,10 +1,11 @@
+from dataclasses import replace
 from pathlib import Path
 
 from assertpy import assert_that
 from hypothesis import given
 from hypothesis import strategies as st
 
-from steamcleaner.models.junk import JunkCategory, JunkEntry
+from steamcleaner.models.junk import EntryAllocation, JunkCategory, JunkEntry
 from steamcleaner.models.scan_result import ScanResult
 
 _junk_entry = st.builds(
@@ -55,6 +56,25 @@ class TestScanResultAggregation:
     def test_total_bytes_never_exceeds_the_sum_of_sizes(self, entries):
         result = ScanResult(entries=entries)
         assert_that(result.total_bytes).is_less_than_or_equal_to(sum(entry.size_bytes for entry in entries))
+
+    @given(_entry_list)
+    def test_outermost_total_matches_the_paths_without_a_selected_ancestor(self, entries):
+        sizes = {entry.path: entry.size_bytes for entry in entries}
+        expected = sum(size for path, size in sizes.items() if all(parent not in sizes for parent in path.parents))
+        assert_that(ScanResult(entries=entries).total_bytes).is_equal_to(expected)
+
+    @given(_sibling_entry, st.integers(min_value=1, max_value=10**6))
+    def test_total_refreshes_after_an_equal_looking_entry_changes_allocation(self, entry, extra_bytes):
+        result = ScanResult(entries=[entry])
+        assert_that(result.total_bytes).is_equal_to(entry.size_bytes)
+        measured = entry.size_bytes + extra_bytes
+        replacement = replace(entry, allocation=EntryAllocation(exclusive_bytes=measured, hard_links=()))
+        assert_that(replacement).is_equal_to(entry)
+
+        result.entries[0] = replacement
+
+        assert_that(result.total_bytes).is_equal_to(measured)
+        assert_that(result.total_bytes).is_equal_to(measured)
 
     @given(_entry_list)
     def test_total_mb_tracks_total_bytes(self, entries):

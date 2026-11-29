@@ -131,7 +131,7 @@ class GogClient(GameClient):
                 return
             yield from scan_cache_dir(
                 webcache_dir,
-                JunkCategory.SHADER_CACHE,
+                JunkCategory.LAUNCHER_CACHE,
                 self.name,
                 "GOG Galaxy web cache",
                 lambda: self.cancelled,

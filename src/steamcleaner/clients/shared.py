@@ -1,6 +1,6 @@
 from typing import TYPE_CHECKING, Final
 
-from steamcleaner.models.junk import JunkCategory, JunkEntry
+from steamcleaner.models.junk import GameIdentity, JunkCategory, JunkEntry
 from steamcleaner.utils.fs import dir_size, locate_entry, walk_file_stats
 from steamcleaner.utils.installers import is_installer_candidate, redistributable_label
 
@@ -32,6 +32,7 @@ def scan_cache_dir(
             client_name=client_name,
             description=description,
             game_root=game_root or cache_path.parent,
+            is_shared=True,
         )
 
 
@@ -62,6 +63,7 @@ def scan_launcher_logs(
                     client_name=client_name,
                     description=description,
                     game_root=root,
+                    is_shared=True,
                     location=location,
                 )
 
@@ -74,6 +76,8 @@ def scan_game(
     *,
     include_redistributables: bool = True,
 ) -> Iterator[JunkEntry]:
+    game = GameIdentity(name=game_dir.name, root=game_dir, library=game_dir.parent)
+
     def is_candidate(path: Path) -> bool:
         return path.suffix.lower() in _GAME_SUFFIXES or (
             include_redistributables and is_installer_candidate(path, game_dir)
@@ -108,5 +112,6 @@ def scan_game(
             client_name=client_name,
             description=description,
             game_root=game_dir,
+            game=game,
             location=location,
         )

@@ -1016,7 +1016,7 @@ class TestCleanEngineTrashThatKeepsNothing:
                 ScanResult(entries=[_make_entry(redist, 1000)])
             )
 
-        assert_that(stats).is_equal_to(CleanStats(skipped=1, errors=[f"{redist}: second.exe is locked"]))
+        assert_that(stats).is_equal_to(CleanStats(skipped=1, failed=1, errors=[f"{redist}: second.exe is locked"]))
         assert_that(str(redist / "second.exe")).exists()
 
     def test_deletion_for_good_that_fails_part_way_after_a_refusal_counts_what_went(self, tmp_path: Path):
@@ -1034,7 +1034,7 @@ class TestCleanEngineTrashThatKeepsNothing:
             )
 
         assert_that(stats).is_equal_to(
-            CleanStats(skipped=1, errors=[f"{redist}: second.exe is locked"], bytes_freed=600)
+            CleanStats(skipped=1, failed=1, errors=[f"{redist}: second.exe is locked"], bytes_freed=600)
         )
 
     @pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])

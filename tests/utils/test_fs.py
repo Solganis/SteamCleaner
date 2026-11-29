@@ -16,6 +16,7 @@ from steamcleaner.utils.fs import (
     is_reparse_point,
     list_subdirs,
     locate_entry,
+    open_verified_file,
     safe_rmtree,
     walk_files,
 )
@@ -45,6 +46,39 @@ def test_locate_entry_requires_a_trusted_root_for_an_alias(tmp_path: Path):
     with pytest.raises(OSError, match="Path crosses a symlink or junction"):
         locate_entry(target)
     assert_that(locate_entry(target, link).resolved_path).is_equal_to(root / "installer")
+
+
+def test_opened_file_descriptor_must_match_the_located_file(tmp_path: Path):
+    path = tmp_path / "file"
+    path.write_bytes(b"file")
+    location = locate_entry(path)
+    wrong_file = SimpleNamespace(st_dev=location.device, st_ino=location.inode + 1)
+    with (
+        patch("steamcleaner.utils.fs.os.fstat", return_value=wrong_file),
+        pytest.raises(OSError, match="changed since review"),
+        open_verified_file(location) as source,
+    ):
+        source.read()
+
+
+def test_open_verified_file_rejects_changes_while_reading(tmp_path: Path):
+    path = tmp_path / "file"
+    path.write_bytes(b"file")
+    location = locate_entry(path)
+    details = path.lstat()
+    changed = SimpleNamespace(
+        st_dev=details.st_dev,
+        st_ino=details.st_ino,
+        st_size=details.st_size + 1,
+        st_mtime_ns=details.st_mtime_ns,
+        st_ctime_ns=details.st_ctime_ns,
+    )
+    with (
+        patch("steamcleaner.utils.fs.os.fstat", side_effect=[details, changed]),
+        pytest.raises(OSError, match="changed while open"),
+        open_verified_file(location) as source,
+    ):
+        source.read()
 
 
 class _InaccessibleDirEntry:
@@ -130,16 +164,16 @@ class TestFormatSize:
         assert_that(format_size(512)).is_equal_to("512 B")
 
     def test_kilobytes(self):
-        assert_that(format_size(1536)).is_equal_to("1.5 KB")
+        assert_that(format_size(1536)).is_equal_to("1.5 KiB")
 
     def test_megabytes(self):
-        assert_that(format_size(1024 * 1024 * 10)).is_equal_to("10.0 MB")
+        assert_that(format_size(1024 * 1024 * 10)).is_equal_to("10.0 MiB")
 
     def test_gigabytes(self):
-        assert_that(format_size(1024 * 1024 * 1024 * 3)).is_equal_to("3.0 GB")
+        assert_that(format_size(1024 * 1024 * 1024 * 3)).is_equal_to("3.0 GiB")
 
     def test_terabytes(self):
-        assert_that(format_size(1024 * 1024 * 1024 * 1024 * 2)).is_equal_to("2.0 TB")
+        assert_that(format_size(1024 * 1024 * 1024 * 1024 * 2)).is_equal_to("2.0 TiB")
 
     def test_zero(self):
         assert_that(format_size(0)).is_equal_to("0 B")

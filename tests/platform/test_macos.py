@@ -146,7 +146,7 @@ class TestEpicMacOS:
         platform = _macos_platform(tmp_path)
         client = EpicClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_game_redist(self, tmp_path: Path):
@@ -205,7 +205,7 @@ class TestEaAppMacOS:
         platform = _macos_platform(tmp_path)
         client = EaAppClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_macos_ea_app_cache(self, tmp_path: Path):
@@ -215,7 +215,7 @@ class TestEaAppMacOS:
         platform = _macos_platform(tmp_path)
         client = EaAppClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_macos_migrator_cache(self, tmp_path: Path):
@@ -225,7 +225,7 @@ class TestEaAppMacOS:
         platform = _macos_platform(tmp_path)
         client = EaAppClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_macos_origin_library_cache(self, tmp_path: Path):
@@ -235,7 +235,7 @@ class TestEaAppMacOS:
         platform = _macos_platform(tmp_path)
         client = EaAppClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_ea_app_logs(self, tmp_path: Path):
@@ -303,7 +303,7 @@ class TestGogMacOS:
         platform = _macos_platform(tmp_path)
         client = GogClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        cache_entries = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache_entries = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache_entries).is_length(1)
 
     def test_scans_crashdumps(self, tmp_path: Path):

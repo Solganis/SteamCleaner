@@ -245,7 +245,7 @@ class TestUbisoftLauncherCache:
         cache_dir.mkdir(parents=True)
         (cache_dir / "assets.bin").write_bytes(b"\x00" * 4096)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(1)
         assert_that(cache[0].description).is_equal_to("Ubisoft Connect cache")
 
@@ -255,7 +255,7 @@ class TestUbisoftLauncherCache:
         cache_dir = launcher_dir / "cache"
         cache_dir.mkdir(parents=True)
         entries = list(client.scan_junk())
-        cache = [entry for entry in entries if entry.category == JunkCategory.SHADER_CACHE]
+        cache = [entry for entry in entries if entry.category == JunkCategory.LAUNCHER_CACHE]
         assert_that(cache).is_length(0)
 
 

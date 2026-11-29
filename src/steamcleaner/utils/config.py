@@ -92,6 +92,8 @@ def get_value(section: str, key: str, default: str | None = None) -> str | None:
         value = section_dict.get(key, default)
         if isinstance(value, list):
             return default
+        if isinstance(value, bool):
+            return str(value).lower()
         return value
     return default
 

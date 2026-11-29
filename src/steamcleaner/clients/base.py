@@ -1,9 +1,9 @@
 import abc
 import logging
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from steamcleaner.utils.fs import disk_usage, locate_entry
+from steamcleaner.scanner.report import record_scan_issue
+from steamcleaner.utils.fs import locate_entry, size_entry
 
 if TYPE_CHECKING:
     import threading
@@ -39,6 +39,9 @@ class GameClient(abc.ABC):
     def game_install_paths(self) -> list[Path]:
         return []
 
+    def scan_libraries(self, games: list[Path], /) -> list[Path]:
+        return list(dict.fromkeys(path.parent for path in games))
+
     @abc.abstractmethod
     def scan_junk(self) -> Iterator[JunkEntry]:
         """Yield all junk entries without exclusion filtering."""
@@ -47,8 +50,8 @@ class GameClient(abc.ABC):
         """Return whether what made the entry junk still holds. Asked right before deleting it."""
         return True
 
-    def scan_safe(self, cancel: threading.Event | None = None) -> Iterator[JunkEntry]:
-        """Yield junk entries that are not excluded, each sized by what deleting it gives back to the disk."""
+    def scan_safe(self, cancel: threading.Event | None = None, *, include_shared: bool = False) -> Iterator[JunkEntry]:
+        """Include entries with only shared allocations when the caller can compare links across entries."""
         self._cancel = cancel
         try:
             for entry in self.scan_junk():
@@ -62,12 +65,13 @@ class GameClient(abc.ABC):
                     location = locate_entry(entry.path, entry.game_root)
                 except OSError as error:
                     _logger.debug("Cannot verify %s: %s", entry.path, error)
+                    record_scan_issue(entry.path, str(error))
                     continue
                 if entry.location is not None and entry.location != location:
                     continue
-                reclaimable_bytes = disk_usage(location.resolved_path, self._platform)
-                if reclaimable_bytes > 0:
-                    yield replace(entry, size_bytes=reclaimable_bytes, location=location)
+                sized = size_entry(entry, location, self._platform)
+                if sized.size_bytes > 0 or (include_shared and sized.allocation is not None):
+                    yield sized
                 else:
                     _logger.info("Nothing to reclaim: %s", entry.path)
         finally:
