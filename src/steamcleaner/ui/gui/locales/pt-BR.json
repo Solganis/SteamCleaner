@@ -51,8 +51,6 @@
     "trashed_summary": "Movidos {count} itens ({size}) para a lixeira. Esvazie-a para liberar o espaço.",
     "settings_saved": "Configurações salvas",
     "path_copied": "Caminho copiado para a área de transferência",
-    "copied": "Copiado!",
-    "click_to_copy": "Clique para copiar o endereço",
     "version": "Versão {version}",
     "description": "Recupere espaço em disco de clientes de jogos",
     "keyboard_shortcuts": "Atalhos de teclado",

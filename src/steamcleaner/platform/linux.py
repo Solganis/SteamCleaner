@@ -1,10 +1,21 @@
 import os
+import re
 from pathlib import Path
+from typing import Final
 
 from steamcleaner.platform.base import PlatformAdapter
 
+_MOUNTINFO: Final = Path("/proc/self/mountinfo")
+_MOUNT_ESCAPE: Final = re.compile(r"\\([0-7]{3})")
+
 
 class LinuxAdapter(PlatformAdapter):
+    def mount_points(self) -> frozenset[Path]:
+        return frozenset(
+            Path(_MOUNT_ESCAPE.sub(lambda escape: chr(int(escape[1], 8)), line.split(" ", 5)[4]))
+            for line in _MOUNTINFO.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        )
+
     def read_registry_str(self, key: str, subkey: str, value_name: str) -> str | None:
         return None
 

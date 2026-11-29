@@ -71,6 +71,9 @@ class PlatformAdapter(abc.ABC):
         """Forecast whether send_to_trash would move an item of this size at path. Used by a dialog and a dry run."""
         return True
 
+    def mount_points(self) -> frozenset[Path]:
+        return frozenset()
+
     def send_to_trash(self, path: Path) -> bool:
         """Move path to the trash and return whether the trash holds it.
 

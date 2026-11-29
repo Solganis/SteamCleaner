@@ -6,6 +6,19 @@ from steamcleaner.platform.linux import LinuxAdapter
 
 
 class TestLinuxAdapter:
+    def test_lists_same_device_mounts_and_decodes_paths(self, tmp_path: Path, monkeypatch):
+        mountinfo = tmp_path / "mountinfo"
+        mountinfo.write_text(
+            r"36 35 98:0 / /root rw - ext4 /dev/example rw"
+            "\n"
+            r"37 36 98:0 /outside /root/steam\040backup rw - ext4 /dev/example rw"
+            "\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr("steamcleaner.platform.linux._MOUNTINFO", mountinfo)
+
+        assert_that(LinuxAdapter().mount_points()).is_equal_to(frozenset({Path("/root"), Path("/root/steam backup")}))
+
     def test_registry_returns_none(self):
         adapter = LinuxAdapter()
         assert_that(adapter.read_registry_str("HKLM", r"SOFTWARE\Valve\Steam", "InstallPath")).is_none()

@@ -2,7 +2,14 @@ import threading
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, ListedEntriesClient, scan_cancelling_after, scan_with_cancel_already_set
+from helpers import (
+    FakePlatformAdapter,
+    ListedEntriesClient,
+    record_completed_steam_step,
+    scan_cancelling_after,
+    scan_with_cancel_already_set,
+    write_game_fixture,
+)
 
 from steamcleaner.clients.steam import SteamClient
 from steamcleaner.models.junk import JunkCategory, JunkEntry
@@ -17,11 +24,14 @@ def _make_steam_with_games(tmp_path: Path, game_count: int) -> FakePlatformAdapt
     steam = tmp_path / ".local" / "share" / "Steam"
     common = steam / "steamapps" / "common"
     common.mkdir(parents=True)
+    platform = FakePlatformAdapter(home_dir=tmp_path)
     for i in range(game_count):
         game = common / f"Game{i}"
         redist = game / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "setup.exe").write_bytes(b"\x00" * 1024)
+        installer = redist / "vcredist.exe"
+        write_game_fixture(installer)
+        record_completed_steam_step(platform, steam, installer, i + 1)
     shader = steam / "steamapps" / "shadercache" / "123"
     shader.mkdir(parents=True)
     (shader / "cache.bin").write_bytes(b"\x00" * 1024)
@@ -31,7 +41,7 @@ def _make_steam_with_games(tmp_path: Path, game_count: int) -> FakePlatformAdapt
     dumps = steam / "dumps"
     dumps.mkdir()
     (dumps / "crash.dmp").write_bytes(b"\x00" * 512)
-    return FakePlatformAdapter(home_dir=tmp_path)
+    return platform
 
 
 class TestCancelBeforeScan:
@@ -68,10 +78,10 @@ class TestCancelMidScan:
         entries = []
         for entry in client.scan_safe(cancel=cancel):
             entries.append(entry)
-            if entry.category == JunkCategory.REDISTRIBUTABLE:
+            if entry.category == JunkCategory.INSTALLER:
                 cancel.set()
         categories = {entry.category for entry in entries}
-        assert_that(categories).contains(JunkCategory.REDISTRIBUTABLE)
+        assert_that(categories).contains(JunkCategory.INSTALLER)
         assert_that(categories).does_not_contain(JunkCategory.SHADER_CACHE)
         assert_that(categories).does_not_contain(JunkCategory.OLD_LOG)
 

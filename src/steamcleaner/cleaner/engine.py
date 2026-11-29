@@ -1,18 +1,28 @@
 import logging
+import os
 import shutil
+import stat
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from steamcleaner.models.junk import GUARDED_CATEGORIES, JunkEntry
+from steamcleaner.models.junk import GUARDED_CATEGORIES, INSTALLER_CATEGORIES, JunkEntry
 from steamcleaner.platform import create_adapter
 from steamcleaner.platform.base import TrashRefusedError
 from steamcleaner.scanner.exclusions import ExclusionRegistry
-from steamcleaner.utils.fs import is_gone, is_reparse_point, measure_files, reclaimable_allocation
+from steamcleaner.utils.fs import (
+    is_gone,
+    is_reparse_point,
+    is_reparse_stat,
+    locate_entry,
+    measure_files,
+    reclaimable_allocation,
+)
+from steamcleaner.utils.installers import redistributable_label
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
+    from steamcleaner.models.junk import EntryLocation
     from steamcleaner.models.scan_result import ScanResult
     from steamcleaner.platform.base import PlatformAdapter
 
@@ -22,7 +32,11 @@ CleanCallback = Callable[[JunkEntry, bool], None]
 
 
 def _stands_unchecked(entry: JunkEntry) -> bool:
-    return entry.category not in GUARDED_CATEGORIES
+    return entry.category not in GUARDED_CATEGORIES | INSTALLER_CATEGORIES
+
+
+class _NoLongerOfferedError(OSError):
+    pass
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -123,14 +137,22 @@ class CleanEngine:
                 refuse(entry, "Skipped symlink/junction")
                 continue
 
-            measured = None if self._platform is None else measure_files(entry.path, self._platform)
-            size_bytes = entry.size_bytes if measured is None else reclaimable_allocation(measured.values())
-            if not self._still_offered(entry):
-                refuse(entry, "Skipped, no longer confirmed as junk")
+            try:
+                location = locate_entry(entry.path, entry.game_root if entry.location else None)
+            except OSError as error:
+                refuse(entry, str(error))
+                continue
+            if entry.location is not None and entry.location != location:
+                refuse(entry, "Skipped, path changed since the scan")
                 continue
 
-            removal = self._forecast(entry.path, size_bytes) if self._dry_run else self._try_remove(entry.path)
+            measured = None if self._platform is None else measure_files(location.resolved_path, self._platform)
+            size_bytes = entry.size_bytes if measured is None else reclaimable_allocation(measured.values())
+            removal = self._try_remove(entry, location, size_bytes)
             failure, in_trash = removal.failure, removal.in_trash
+            if isinstance(failure, _NoLongerOfferedError):
+                refuse(entry, str(failure))
+                continue
             if isinstance(failure, TrashRefusedError):
                 refuse(entry, "Skipped, the trash would not keep it")
                 continue
@@ -187,16 +209,75 @@ class CleanEngine:
             return _Removal(for_good=True)
         return _Removal(failure=TrashRefusedError())
 
-    def _try_remove(self, path: Path) -> _Removal:
-        """Offer path to the trash or delete it for good. The reparse check is repeated: a link may replace it."""
-        if is_reparse_point(path):
-            return _Removal(failure=RuntimeError(f"Path became a reparse point before deletion: {path}"))
+    def _verify_tree(self, entry: JunkEntry, location: EntryLocation) -> None:
+        root = location.resolved_path
+        if self._exclusions.is_excluded(root):
+            raise OSError(f"Skipped protected path: {root}")
+        scope = entry.game_root.resolve(strict=True) if entry.game_root is not None else root.parent
+        if root.is_mount() or any(
+            mount.is_relative_to(root) or (root.is_relative_to(mount) and mount.is_relative_to(scope))
+            for mount in self._trash.mount_points()
+        ):
+            raise OSError(f"Skipped mount in selection or its path: {root}")
+        if not root.is_dir():
+            return
+        if entry.category in INSTALLER_CATEGORIES:
+            raise OSError(f"Rescan to select individual installers: {entry.path}")
+        folders = [root]
+        while folders:
+            folder = folders.pop()
+            with os.scandir(folder) as children:
+                for child in children:
+                    path = Path(child.path)
+                    path_stat = path.lstat()
+                    if is_reparse_stat(path_stat) or path_stat.st_dev != location.device:
+                        raise OSError(f"Skipped link or mount inside selection: {path}")
+                    original = entry.path / path.relative_to(root)
+                    if path.match("steamapps/appmanifest_*.acf"):
+                        raise _NoLongerOfferedError("Skipped, no longer confirmed as junk")
+                    if self._exclusions.is_excluded(path) or self._exclusions.is_excluded(original):
+                        raise OSError(f"Skipped protected path inside selection: {path}")
+                    if stat.S_ISDIR(path_stat.st_mode):
+                        folders.append(path)
+
+    def _verify_location(self, entry: JunkEntry, location: EntryLocation) -> None:
+        if is_reparse_point(entry.path):
+            raise OSError(f"Path became a reparse point before deletion: {entry.path}")
+        if locate_entry(entry.path, entry.game_root if entry.location else None) != location:
+            raise OSError(f"Path changed before deletion: {entry.path}")
+
+    def _verify_removal(self, entry: JunkEntry, location: EntryLocation) -> None:
+        self._verify_tree(entry, location)
+        if entry.category in INSTALLER_CATEGORIES and redistributable_label(location.resolved_path) is None:
+            raise _NoLongerOfferedError("Skipped, installer metadata could not be confirmed")
+        if not self._still_offered(entry):
+            raise _NoLongerOfferedError("Skipped, no longer confirmed as junk")
+        if location.file_state is None:
+            self._verify_tree(entry, location)
+        self._verify_location(entry, location)
+
+    def _try_remove(self, entry: JunkEntry, location: EntryLocation, size_bytes: int) -> _Removal:
+        try:
+            self._verify_removal(entry, location)
+        except OSError as error:
+            return _Removal(failure=error)
+        if self._dry_run:
+            return self._forecast(entry.path, size_bytes)
+
+        path = location.resolved_path
         if self._use_trash:
             try:
-                return _Removal(in_trash=self._trash.send_to_trash(path))
+                kept = self._trash.send_to_trash(path)
+                if not kept and entry.path not in self._delete_for_good:
+                    return _Removal(failure=OSError("The trash did not confirm keeping the item"))
+                return _Removal(in_trash=kept)
             except TrashRefusedError as refusal:
-                if path not in self._delete_for_good:
+                if entry.path not in self._delete_for_good:
                     return _Removal(failure=refusal)
+            except OSError as error:
+                return _Removal(failure=error)
+            try:
+                self._verify_removal(entry, location)
             except OSError as error:
                 return _Removal(failure=error)
         try:

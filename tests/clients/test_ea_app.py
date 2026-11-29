@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set
+from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set, write_game_fixture
 
 from steamcleaner.clients.ea_app import EaAppClient
 from steamcleaner.models.junk import JunkCategory
@@ -41,7 +41,7 @@ def _make_ea_env(
                 subdir = game_dir / subdir_name if subdir_name else game_dir
                 subdir.mkdir(parents=True, exist_ok=True)
                 for filename in files:
-                    (subdir / filename).write_bytes(b"\x00" * 1024)
+                    write_game_fixture(subdir / filename)
 
     platform = FakePlatformAdapter(
         home_dir=home,
@@ -124,19 +124,18 @@ class TestEaRedistScan:
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(redist[0].size_bytes).is_equal_to(2048)
-        assert_that(redist[0].client_name).is_equal_to("EA App")
+        assert_that([entry.path.name for entry in redist]).is_equal_to(["vcredist.exe"])
+        assert_that({entry.size_bytes for entry in redist}).is_equal_to({1024})
+        assert_that({entry.client_name for entry in redist}).is_equal_to({"EA App"})
 
-    def test_finds_installer_dir(self, tmp_path: Path):
+    def test_keeps_unknown_program_in_installer_dir(self, tmp_path: Path):
         _platform, client = _make_ea_env(
             tmp_path,
             games={"NFS Heat": {"__Installer": ["installerdata.xml", "setup.exe"]}},
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(str(redist[0].path)).contains("__Installer")
+        assert_that(redist).is_empty()
 
     def test_ignores_non_junk_extensions(self, tmp_path: Path):
         _platform, client = _make_ea_env(
@@ -147,20 +146,20 @@ class TestEaRedistScan:
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
         assert_that(redist).is_length(0)
 
-    def test_nested_redist_no_duplicates(self, tmp_path: Path):
+    def test_finds_installers_in_nested_directories(self, tmp_path: Path):
         _platform, client = _make_ea_env(
             tmp_path,
             games={
                 "Battlefield 2042": {
-                    "__Installer": ["setup.exe"],
+                    "__Installer": ["vcredist.exe"],
                     "__Installer/directx/redist": ["dxsetup.exe"],
                 },
             },
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(str(redist[0].path)).contains("__Installer")
+        assert_that(redist).is_length(2)
+        assert_that({entry.path.name for entry in redist}).is_equal_to({"vcredist.exe", "dxsetup.exe"})
 
 
 class TestEaDumpScan:
@@ -281,7 +280,7 @@ class TestEaUnicode:
     def test_cjk_game_name(self, tmp_path: Path):
         _platform, client = _make_ea_env(
             tmp_path,
-            games={"ゲームテスト": {"redist": ["setup.msi"]}},
+            games={"ゲームテスト": {"redist": ["vcredist.exe"]}},
         )
         entries = list(client.scan_junk())
         assert_that(entries).is_length(1)
@@ -324,13 +323,13 @@ class TestEaEdgeCases:
         ea_game.mkdir(parents=True)
         redist = ea_game / "_CommonRedist"
         redist.mkdir()
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vcredist.exe")
 
         origin_game = program_files / "Origin Games" / "MassEffect"
         origin_game.mkdir(parents=True)
         redist2 = origin_game / "_CommonRedist"
         redist2.mkdir()
-        (redist2 / "dxsetup.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist2 / "dxsetup.exe")
 
         (home / ".local" / "share" / "Electronic Arts" / "EA Desktop").mkdir(parents=True)
 
@@ -429,7 +428,7 @@ class TestEaWinePrefix:
         game_dir = prefix / "Program Files" / "EA Games" / "BF2042"
         redist = game_dir / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vcredist.exe")
         platform = FakePlatformAdapter(home_dir=tmp_path / "home", wine_prefix_dirs=[prefix])
         client = EaAppClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())

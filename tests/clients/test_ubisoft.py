@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, scan_with_cancel_already_set
+from helpers import FakePlatformAdapter, scan_with_cancel_already_set, write_game_fixture
 
 from steamcleaner.clients.ubisoft import UbisoftClient
 from steamcleaner.models.junk import JunkCategory
@@ -39,7 +39,7 @@ def _make_ubisoft_env(
                 subdir = game_dir / subdir_name if subdir_name else game_dir
                 subdir.mkdir(parents=True, exist_ok=True)
                 for filename in files:
-                    (subdir / filename).write_bytes(b"\x00" * 1024)
+                    write_game_fixture(subdir / filename)
 
     platform = FakePlatformAdapter(
         home_dir=home,
@@ -141,9 +141,9 @@ class TestUbisoftRedistScan:
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(redist[0].size_bytes).is_equal_to(2048)
-        assert_that(redist[0].client_name).is_equal_to("Ubisoft Connect")
+        assert_that([entry.path.name for entry in redist]).is_equal_to(["vcredist.exe"])
+        assert_that({entry.size_bytes for entry in redist}).is_equal_to({1024})
+        assert_that({entry.client_name for entry in redist}).is_equal_to({"Ubisoft Connect"})
 
     def test_finds_support_dir(self, tmp_path: Path):
         _platform, client = _make_ubisoft_env(
@@ -288,7 +288,7 @@ class TestUbisoftUnicode:
         assert_that(entries).is_length(1)
 
     def test_cjk_game_name(self, tmp_path: Path):
-        _platform, client = _make_ubisoft_env(tmp_path, games={"ゲームテスト": {"redist": ["setup.msi"]}})
+        _platform, client = _make_ubisoft_env(tmp_path, games={"ゲームテスト": {"redist": ["vcredist.exe"]}})
         entries = list(client.scan_junk())
         assert_that(entries).is_length(1)
 
@@ -372,7 +372,7 @@ class TestUbisoftWinePrefix:
         game_dir = prefix / "Program Files (x86)" / "Ubisoft" / "Ubisoft Game Launcher" / "games" / "FarCry6"
         redist = game_dir / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vcredist.exe")
         platform = FakePlatformAdapter(home_dir=tmp_path / "home", wine_prefix_dirs=[prefix])
         client = UbisoftClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())

@@ -51,8 +51,6 @@
     "trashed_summary": "Movidos {count} elementos ({size}) a la papelera. Vacíala para liberar el espacio.",
     "settings_saved": "Ajustes guardados",
     "path_copied": "Ruta copiada al portapapeles",
-    "copied": "¡Copiado!",
-    "click_to_copy": "Haz clic para copiar la dirección",
     "version": "Versión {version}",
     "description": "Recupera espacio de disco de clientes de juegos",
     "keyboard_shortcuts": "Atajos de teclado",

@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter
+from helpers import FakePlatformAdapter, write_game_fixture
 
 from steamcleaner.clients.steam import SteamClient
 from steamcleaner.scanner.exclusions import ExclusionRegistry
@@ -47,16 +47,15 @@ class TestSteamLinuxScan:
         platform = FakePlatformAdapter(home_dir=tmp_path)
         return platform, steam_dir
 
-    def test_finds_redist_on_linux(self, tmp_path: Path):
+    def test_keeps_redist_without_completion_on_linux(self, tmp_path: Path):
         platform, steam_dir = self._make_steam(tmp_path)
         game = steam_dir / "steamapps" / "common" / "TestGame"
         redist = game / "_CommonRedist" / "vcredist"
         redist.mkdir(parents=True)
-        (redist / "vc_redist.exe").write_bytes(b"\x00" * 2048)
+        write_game_fixture(redist / "vcredist.exe", 2048)
         client = SteamClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        assert_that(entries).is_length(1)
-        assert_that(entries[0].category.value).is_equal_to("redistributable")
+        assert_that(entries).is_empty()
 
     def test_finds_shader_cache_on_linux(self, tmp_path: Path):
         platform, steam_dir = self._make_steam(tmp_path)

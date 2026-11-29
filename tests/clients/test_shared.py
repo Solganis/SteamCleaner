@@ -1,106 +1,59 @@
-import re
 import threading
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from assertpy import assert_that
+from helpers import write_game_fixture, write_redistributable_fixture
 
 from steamcleaner.clients.shared import (
-    REDIST_DIR_RE,
-    find_redist_root,
-    has_redist_ancestor,
     scan_cache_dir,
     scan_game,
     scan_launcher_logs,
 )
 from steamcleaner.models.junk import JunkCategory
+from steamcleaner.utils.installers import redistributable_label
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
-class TestHasRedistAncestor:
-    def test_file_in_common_redist(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        redist = game / "_CommonRedist" / "vcredist"
-        redist.mkdir(parents=True)
-        file = redist / "setup.exe"
-        file.touch()
-        assert_that(has_redist_ancestor(file, game)).is_true()
-
-    def test_file_in_game_root(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        game.mkdir()
-        file = game / "game.exe"
-        file.touch()
-        assert_that(has_redist_ancestor(file, game)).is_false()
-
-    def test_nested_redist_dirs(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        nested = game / "support" / "directx"
-        nested.mkdir(parents=True)
-        file = nested / "dxsetup.exe"
-        file.touch()
-        assert_that(has_redist_ancestor(file, game)).is_true()
-
-    def test_custom_pattern(self, tmp_path: Path):
-        pattern = re.compile(r"prerequisites", re.IGNORECASE)
-        game = tmp_path / "Game"
-        prereq = game / "Prerequisites"
-        prereq.mkdir(parents=True)
-        file = prereq / "installer.exe"
-        file.touch()
-        assert_that(has_redist_ancestor(file, game, pattern)).is_true()
-
-    def test_custom_pattern_no_match(self, tmp_path: Path):
-        pattern = re.compile(r"prerequisites", re.IGNORECASE)
-        game = tmp_path / "Game"
-        regular = game / "data"
-        regular.mkdir(parents=True)
-        file = regular / "game.exe"
-        file.touch()
-        assert_that(has_redist_ancestor(file, game, pattern)).is_false()
-
-
-class TestFindRedistRoot:
-    def test_returns_topmost_redist(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        nested = game / "support" / "directx" / "x64"
-        nested.mkdir(parents=True)
-        file = nested / "dxsetup.exe"
-        file.touch()
-        root = find_redist_root(file, game)
-        assert_that(root).is_equal_to(game / "support")
-
-    def test_single_redist_dir(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        redist = game / "_CommonRedist"
-        redist.mkdir(parents=True)
-        file = redist / "setup.cab"
-        file.touch()
-        root = find_redist_root(file, game)
-        assert_that(root).is_equal_to(redist)
-
-    def test_no_redist_returns_none(self, tmp_path: Path):
-        game = tmp_path / "Game"
-        data = game / "data"
-        data.mkdir(parents=True)
-        file = data / "config.ini"
-        file.touch()
-        root = find_redist_root(file, game)
-        assert_that(root).is_none()
-
-    def test_custom_pattern(self, tmp_path: Path):
-        pattern = re.compile(REDIST_DIR_RE.pattern + r"|prerequisites", re.IGNORECASE)
-        game = tmp_path / "Game"
-        prereq = game / "Prerequisites" / "EasyAntiCheat"
-        prereq.mkdir(parents=True)
-        file = prereq / "installer.msi"
-        file.touch()
-        root = find_redist_root(file, game, pattern)
-        assert_that(root).is_equal_to(game / "Prerequisites")
-
-
 class TestScanGame:
+    def test_known_installer_directory_helps_find_a_renamed_package(self, tmp_path: Path):
+        directory = tmp_path / "OtherRedist"
+        directory.mkdir()
+        installer = directory / "installer-payload.exe"
+        write_redistributable_fixture(installer, original="vc_redist.x64.exe")
+
+        entries = list(scan_game(tmp_path, "TestClient", lambda: False))
+
+        assert_that([entry.path for entry in entries]).is_equal_to([installer])
+
+    def test_skips_candidate_that_disappears_after_reading_its_metadata(self, tmp_path: Path):
+        installer = tmp_path / "support" / "vcredist.exe"
+        installer.parent.mkdir()
+        write_game_fixture(installer)
+
+        def identify_then_remove(path: Path) -> str | None:
+            label = redistributable_label(path)
+            assert_that(label).is_equal_to("Visual C++ Redistributable")
+            path.unlink()
+            return label
+
+        with patch("steamcleaner.clients.shared.redistributable_label", side_effect=identify_then_remove) as probe:
+            assert_that(list(scan_game(tmp_path, "TestClient", lambda: False))).is_empty()
+        probe.assert_called_once_with(installer)
+
+    def test_skips_replaced_log_even_when_its_size_matches(self, tmp_path: Path):
+        log = tmp_path / "game.log"
+        size = 1024 * 1024
+        log.write_bytes(b"o" * size)
+        observed = log.stat()
+        log.rename(log.with_suffix(".old"))
+        log.write_bytes(b"n" * size)
+
+        with patch("steamcleaner.clients.shared.walk_file_stats", return_value=iter([(log, observed)])):
+            assert_that(list(scan_game(tmp_path, "TestClient", lambda: False))).is_empty()
+
     def test_finds_crash_dumps(self, tmp_path: Path):
         game = tmp_path / "Game"
         game.mkdir()
@@ -133,28 +86,34 @@ class TestScanGame:
         logs = [entry for entry in entries if entry.category == JunkCategory.OLD_LOG]
         assert_that(logs).is_length(0)
 
-    def test_finds_redist_directory(self, tmp_path: Path):
+    def test_support_installer_does_not_make_the_whole_directory_junk(self, tmp_path: Path):
         game = tmp_path / "Game"
-        redist = game / "_CommonRedist" / "vcredist"
+        redist = game / "support"
         redist.mkdir(parents=True)
-        (redist / "vc_redist.x64.exe").write_bytes(b"\x00" * 2048)
+        installer = redist / "vcredist.exe"
+        write_game_fixture(installer, 2048)
+        (redist / "setup.exe").write_bytes(b"unknown executable")
+        (redist / "save.dat").write_bytes(b"save data")
         entries = list(scan_game(game, "TestClient", lambda: False))
-        redist_entries = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist_entries).is_length(1)
-        assert_that(redist_entries[0].path).is_equal_to(game / "_CommonRedist")
+        assert_that([(entry.path, entry.category) for entry in entries]).is_equal_to(
+            [(installer, JunkCategory.REDISTRIBUTABLE)]
+        )
 
-    def test_deduplicates_redist_entries(self, tmp_path: Path):
+    def test_finds_each_installer_once(self, tmp_path: Path):
         game = tmp_path / "Game"
         redist = game / "_CommonRedist" / "vcredist"
         redist.mkdir(parents=True)
-        (redist / "vc_redist.x64.exe").write_bytes(b"\x00" * 1024)
-        (redist / "vc_redist.x86.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vc_redist.x64.exe")
+        write_game_fixture(redist / "vc_redist.x86.exe")
         sub = game / "_CommonRedist" / "directx"
         sub.mkdir(parents=True)
-        (sub / "dxsetup.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(sub / "dxsetup.exe")
         entries = list(scan_game(game, "TestClient", lambda: False))
         redist_entries = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist_entries).is_length(1)
+        assert_that(redist_entries).is_length(3)
+        assert_that({entry.path.name for entry in redist_entries}).is_equal_to(
+            {"vc_redist.x64.exe", "vc_redist.x86.exe", "dxsetup.exe"}
+        )
 
     def test_cancel_stops_iteration(self, tmp_path: Path):
         game = tmp_path / "Game"
@@ -166,15 +125,14 @@ class TestScanGame:
         entries = list(scan_game(game, "TestClient", cancel.is_set))
         assert_that(entries).is_length(0)
 
-    def test_custom_pattern_epic_prerequisites(self, tmp_path: Path):
-        pattern = re.compile(REDIST_DIR_RE.pattern + r"|prerequisites", re.IGNORECASE)
+    def test_prerequisites_directory_does_not_prove_installer_role(self, tmp_path: Path):
         game = tmp_path / "Game"
         prereq = game / "Prerequisites"
         prereq.mkdir(parents=True)
         (prereq / "EasyAntiCheatSetup.exe").write_bytes(b"\x00" * 4096)
-        entries = list(scan_game(game, "Epic Games", lambda: False, pattern=pattern))
+        entries = list(scan_game(game, "Epic Games", lambda: False))
         redist_entries = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist_entries).is_length(1)
+        assert_that(redist_entries).is_empty()
 
     def test_uses_client_name_in_entries(self, tmp_path: Path):
         game = tmp_path / "Game"
@@ -195,13 +153,24 @@ class TestScanGame:
         game = tmp_path / "Game"
         redist = game / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "empty.exe").write_bytes(b"")
+        (redist / "vcredist.exe").touch()
         entries = list(scan_game(game, "TestClient", lambda: False))
         redist_entries = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
         assert_that(redist_entries).is_length(0)
 
 
 class TestScanLauncherLogs:
+    def test_skips_a_log_replaced_during_discovery(self, tmp_path: Path):
+        log = tmp_path / "launcher.log"
+        log.write_bytes(b"o" * 1024)
+        observed = log.stat()
+        log.rename(log.with_suffix(".old"))
+        log.write_bytes(b"n" * 1024)
+
+        with patch("steamcleaner.clients.shared.walk_file_stats", return_value=iter([(log, observed)])):
+            found = scan_launcher_logs([tmp_path], "TestClient", lambda: False, "Launcher", log_min_size=1)
+            assert_that(list(found)).is_empty()
+
     def test_finds_large_log_files(self, tmp_path: Path):
         logs_dir = tmp_path / "logs"
         logs_dir.mkdir()

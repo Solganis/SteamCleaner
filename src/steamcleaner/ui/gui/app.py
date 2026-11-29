@@ -1,12 +1,10 @@
 import asyncio
-import contextlib
 import logging
 import os
 import queue
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -32,10 +30,6 @@ _logger = logging.getLogger(__name__)
 
 _VERSION: Final = "1.2.0"
 _GITHUB_URL: Final = "https://github.com/Solganis/SteamCleaner"
-_BOOSTY_URL: Final = "https://boosty.to/solganis"
-_DONATE_URL: Final = "https://www.donationalerts.com/r/Solganis"
-_TON_ADDRESS: Final = "UQAZDskr7UZE9Hn8Q8asCfmYIsicgL0KS9YNvRJ5NF53OPPo"
-_USDT_TRC20_ADDRESS: Final = "TG32fyLCxPcTCmtFXayDkvAvAF9goci9st"
 
 _PADDING_H: Final = 16
 _TOOLBAR_HEIGHT: Final = 44
@@ -117,85 +111,8 @@ def _paint_row(container: ft.Control, index: int, *, selected: bool) -> None:
     container.bgcolor = _row_background(index, selected=selected)
 
 
-class WindowHider:
-    """Find the Flutter window handle so Python can show it when ready."""
-
-    def __init__(self) -> None:
-        self._hwnd: int | None = None
-        self._stop = threading.Event()
-
-    @classmethod
-    def from_hwnd(cls, hwnd: int | None) -> WindowHider:
-        instance = cls()
-        instance._stop.set()
-        instance._hwnd = hwnd
-        return instance
-
-    def start(self) -> None:
-        if sys.platform != "win32":
-            return
-        threading.Thread(target=self._find_window, daemon=True).start()
-
-    def stop(self) -> None:
-        self._stop.set()
-
-    # flet control / ctypes attribute resolved at runtime; no type stubs
-    # noinspection PyUnresolvedReferences
-    def show(self) -> None:
-        if self._hwnd is None or sys.platform != "win32":
-            return
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        user32.ShowWindow(self._hwnd, 5)
-
-    # flet control / ctypes attribute resolved at runtime; no type stubs
-    # noinspection PyUnresolvedReferences
-    def _find_window(self) -> None:
-        import ctypes
-        import ctypes.wintypes
-
-        user32 = ctypes.windll.user32
-        enum_cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
-        swp_nosize = 0x0001
-        swp_nozorder = 0x0004
-        swp_noactivate = 0x0010
-
-        # flet control / ctypes attribute resolved at runtime; no type stubs
-        # noinspection PyUnresolvedReferences
-        def find_flutter() -> int | None:
-            found: list[int | None] = [None]
-
-            # flet control / ctypes attribute resolved at runtime; no type stubs
-            # noinspection PyUnresolvedReferences
-            def callback(window_handle: int, _: int) -> bool:
-                buf = ctypes.create_unicode_buffer(256)
-                user32.GetClassNameW(window_handle, buf, 256)
-                if "FLUTTER" in buf.value.upper():
-                    found[0] = window_handle
-                    return False
-                return True
-
-            user32.EnumWindows(enum_cb(callback), 0)
-            return found[0]
-
-        while not self._stop.is_set():
-            hwnd = find_flutter()
-            if hwnd:
-                self._hwnd = hwnd
-                break
-            time.sleep(0.001)
-
-        if self._hwnd is None:
-            return
-
-        while not self._stop.is_set():
-            user32.SetWindowPos(self._hwnd, 0, -32000, -32000, 0, 0, swp_nosize | swp_nozorder | swp_noactivate)
-            time.sleep(0.005)
-
-
 class SteamCleanerGUI:
-    def __init__(self, page: ft.Page, window_hider: WindowHider | None = None) -> None:
+    def __init__(self, page: ft.Page) -> None:
         init_lang()
         self._page = page
         self._result = ScanResult()
@@ -210,9 +127,8 @@ class SteamCleanerGUI:
         self._text_input_focused = False
         self._dialog_open = False
         self._cleaning = False
-        self._row_cache: dict[Path, ft.Container] = {}
+        self._row_cache: dict[int, ft.Container] = {}
         self._initialized = False
-        self._window_hider = window_hider or WindowHider()
         self._status = ft.Text(t("ready"), size=12)
         self._total_label = ft.Text("", size=12)
         self._theme_button = ft.IconButton()
@@ -229,14 +145,10 @@ class SteamCleanerGUI:
         self._setup_page()
 
     async def initialize(self) -> None:
-        self._window_hider.stop()
-        self._page.update()
-        await asyncio.sleep(0.15)
         self._build_ui()
+        await self._page.window.wait_until_ready_to_show()
         self._page.window.visible = True
         self._page.update()
-        await asyncio.sleep(0.05)
-        self._window_hider.show()
         self._initialized = True
 
     def _setup_page(self) -> None:
@@ -691,17 +603,21 @@ class SteamCleanerGUI:
                 entries = sorted(entries, key=lambda entry: str(entry.path).lower())
         self._visible_entries = entries
 
-    def _refresh_list(self) -> None:
+    def _render_rows(self) -> None:
         self._apply_sort_filter()
         self._results_list.controls.clear()
         for index, entry in enumerate(self._visible_entries):
-            container = self._row_cache.get(entry.path)
+            entry_id = id(entry)
+            container = self._row_cache.get(entry_id)
             if container is None:
                 container = self._make_row(entry, index)
-                self._row_cache[entry.path] = container
+                self._row_cache[entry_id] = container
             else:
                 _paint_row(container, index, selected=entry.path in self._selected)
             self._results_list.controls.append(container)
+
+    def _refresh_list(self) -> None:
+        self._render_rows()
         self._update_empty_state()
         self._update_totals()
         self._page.update()
@@ -886,6 +802,7 @@ class SteamCleanerGUI:
         found_queue: queue.Queue[JunkEntry] = queue.Queue()
         status_text = [t("scanning")]
         scan_done = threading.Event()
+        failed = False
 
         def on_progress(message: str, _count: int) -> None:
             if not cancel.is_set():
@@ -896,14 +813,15 @@ class SteamCleanerGUI:
                 found_queue.put(entry)
 
         def run_scan() -> None:
+            nonlocal failed
             try:
                 platform = create_adapter()
                 exclusions = ExclusionRegistry()
                 engine = ScanEngine(platform, exclusions)
                 engine.scan(progress=on_progress, on_found=on_found, cancel=cancel)
-            except OSError, ValueError, KeyError:
-                _logger.error("Scan failed", exc_info=True)
-                status_text[0] = t("scan_failed")
+            except Exception:
+                _logger.exception("Scan failed")
+                failed = True
             finally:
                 scan_done.set()
 
@@ -920,7 +838,7 @@ class SteamCleanerGUI:
         entry_count = len(self._result.entries)
         if cancel.is_set():
             self._status.value = t("stopped", count=entry_count)
-        elif status_text[0] == t("scan_failed"):
+        elif failed:
             self._status.value = t("scan_failed")
         else:
             self._status.value = t("found_items", count=entry_count, size=format_size(self._result.total_bytes))
@@ -933,16 +851,17 @@ class SteamCleanerGUI:
 
     def _drain_found_queue(self, found_queue: queue.Queue[JunkEntry]) -> None:
         added = False
+        paths = {entry.path for entry in self._result.entries}
         while not found_queue.empty():
             entry = found_queue.get_nowait()
+            if entry.path in paths:
+                continue
+            paths.add(entry.path)
             self._result.entries.append(entry)
             added = True
         if added:
             self._rebuild_filter_options()
-            self._apply_sort_filter()
-            self._results_list.controls.clear()
-            for index, visible_entry in enumerate(self._visible_entries):
-                self._results_list.controls.append(self._make_row(visible_entry, index))
+            self._render_rows()
             self._total_label.value = t(
                 "scan_progress", items=len(self._result.entries), size=format_size(self._result.total_bytes)
             )
@@ -1093,7 +1012,11 @@ class SteamCleanerGUI:
             _logger.warning("Clean error: %s", error)
 
         removed_ids = deleted_ids - left_ids
-        self._result.entries = [entry for entry in self._result.entries if id(entry) not in removed_ids]
+        self._result.entries = [
+            entry
+            for entry in self._result.entries
+            if id(entry) not in removed_ids and (id(entry) not in left_ids or not is_gone(entry.path))
+        ]
         self._selected.intersection_update(entry.path for entry in self._result.entries)
 
         entry_count = len(self._result.entries)
@@ -1268,31 +1191,8 @@ class SteamCleanerGUI:
                     ft.Text(t("shortcut_quit", mod=modifier), size=12),
                     ft.Divider(height=16),
                     ft.Row(
-                        [
-                            ft.TextButton("GitHub", icon=ft.Icons.CODE, url=_GITHUB_URL),
-                            ft.TextButton("Donate", icon=ft.Icons.VOLUNTEER_ACTIVISM, url=_DONATE_URL),
-                            ft.TextButton("Boosty", icon=ft.Icons.FAVORITE, url=_BOOSTY_URL),
-                        ],
-                        spacing=8,
-                    ),
-                    ft.Row(
-                        [
-                            ft.TextButton(
-                                "TON",
-                                icon=ft.Icons.CURRENCY_BITCOIN,
-                                tooltip=t("click_to_copy"),
-                                on_click=lambda event: self._copy_with_feedback(event, _TON_ADDRESS, "TON"),
-                            ),
-                            ft.TextButton(
-                                "USDT (TRC-20)",
-                                icon=ft.Icons.CURRENCY_BITCOIN,
-                                tooltip=t("click_to_copy"),
-                                on_click=lambda event: self._copy_with_feedback(
-                                    event, _USDT_TRC20_ADDRESS, "USDT (TRC-20)"
-                                ),
-                            ),
-                        ],
-                        spacing=8,
+                        [ft.TextButton("GitHub", icon=ft.Icons.CODE, url=_GITHUB_URL)],
+                        alignment=ft.MainAxisAlignment.CENTER,
                     ),
                 ],
                 tight=True,
@@ -1312,26 +1212,6 @@ class SteamCleanerGUI:
         self._dialog_open = False
         self._page.pop_dialog()
 
-    def _copy_with_feedback(self, event: ft.Event[ft.TextButton], address: str, label: str) -> None:
-        button = event.control
-
-        async def do_copy() -> None:
-            clipboard = ft.Clipboard()
-            await clipboard.set(address)
-            button.content = t("copied")
-            button.icon = ft.Icons.CHECK
-            try:
-                button.update()
-            except RuntimeError:
-                return
-            await asyncio.sleep(1.5)
-            button.content = label
-            button.icon = ft.Icons.CURRENCY_BITCOIN
-            with contextlib.suppress(RuntimeError):
-                button.update()
-
-        self._page.run_task(do_copy)
-
     def _show_snackbar(self, message: str) -> None:
         snackbar = ft.SnackBar(
             content=ft.Text(message, color=ft.Colors.ON_SURFACE),
@@ -1343,12 +1223,24 @@ class SteamCleanerGUI:
         self._page.update()
 
 
-def run_gui() -> None:
-    hider = WindowHider()
-    hider.start()
+async def _watch_activation(page: ft.Page, request: Path) -> None:
+    while True:
+        if await asyncio.to_thread(request.is_file):
+            try:
+                page.window.visible = True
+                page.window.minimized = False
+                page.update()
+                await page.window.to_front()
+                await asyncio.to_thread(request.unlink, missing_ok=True)
+            except OSError, RuntimeError:
+                _logger.debug("Could not restore the app window", exc_info=True)
+        await asyncio.sleep(0.25)
 
+
+def run_gui(activation: Path) -> None:
     async def main(page: ft.Page) -> None:
-        gui = SteamCleanerGUI(page, hider)
+        gui = SteamCleanerGUI(page)
         await gui.initialize()
+        page.run_task(_watch_activation, page, activation)
 
-    ft.run(main)
+    ft.run(main, view=ft.AppView.FLET_APP_HIDDEN)

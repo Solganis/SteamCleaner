@@ -5,8 +5,10 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from steamcleaner.models.junk import EntryLocation
+
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from steamcleaner.platform.base import FileAllocation, PlatformAdapter
 
@@ -38,6 +40,41 @@ def is_gone(path: Path) -> bool:
     return False
 
 
+def locate_entry(
+    path: Path, trusted_root: Path | None = None, *, observed: os.stat_result | None = None
+) -> EntryLocation:
+    """Resolve an entry without accepting links below its declared root."""
+    absolute = path.absolute()
+    original = absolute.lstat()
+    resolved = absolute.resolve(strict=True)
+    target = resolved.lstat()
+    if (
+        not original.st_ino
+        or is_reparse_stat(original)
+        or is_reparse_stat(target)
+        or not os.path.samestat(original, target)
+    ):
+        raise OSError(f"Cannot verify path identity: {path}")
+    if observed is not None and (
+        not os.path.samestat(observed, target) or _file_state(observed) != _file_state(target)
+    ):
+        raise OSError(f"Path changed during discovery: {path}")
+    if resolved != absolute:
+        root = trusted_root.absolute() if trusted_root is not None else None
+        if (
+            root is None
+            or not absolute.is_relative_to(root)
+            or root.resolve(strict=True) / absolute.relative_to(root) != resolved
+        ):
+            raise OSError(f"Path crosses a symlink or junction: {path}")
+    file_state = _file_state(target) if stat.S_ISREG(target.st_mode) else None
+    return EntryLocation(resolved_path=resolved, device=target.st_dev, inode=target.st_ino, file_state=file_state)
+
+
+def _file_state(details: os.stat_result) -> tuple[int, int, int]:
+    return details.st_size, details.st_ctime_ns, details.st_mtime_ns
+
+
 def safe_rmtree(path: Path) -> bool:
     """Remove a directory tree, refusing to traverse reparse points."""
     if is_reparse_point(path):
@@ -49,6 +86,13 @@ def safe_rmtree(path: Path) -> bool:
 
 def walk_files(root: Path) -> Iterator[tuple[Path, int]]:
     """Yield (path, size) for each file under a directory. Reparse points and unreadable entries are skipped."""
+    return ((path, details.st_size) for path, details in walk_file_stats(root))
+
+
+def walk_file_stats(
+    root: Path, *, identify: Callable[[Path], bool] | None = None
+) -> Iterator[tuple[Path, os.stat_result]]:
+    """Use lstat for candidates selected by identify since Windows DirEntry.stat omits device and inode."""
     try:
         scanner = os.scandir(root)
     except OSError as scan_error:
@@ -59,13 +103,16 @@ def walk_files(root: Path) -> Iterator[tuple[Path, int]]:
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if not is_reparse_stat(entry.stat(follow_symlinks=False)):
-                        yield from walk_files(Path(entry.path))
+                        yield from walk_file_stats(Path(entry.path), identify=identify)
                     else:
                         _logger.debug("Skipping reparse point: %s", entry.path)
                 elif entry.is_file(follow_symlinks=False) and not entry.is_symlink():
-                    entry_stat = entry.stat(follow_symlinks=False)
-                    if not is_reparse_stat(entry_stat):
-                        yield Path(entry.path), entry_stat.st_size
+                    path = Path(entry.path)
+                    entry_stat = (
+                        path.lstat() if identify is not None and identify(path) else entry.stat(follow_symlinks=False)
+                    )
+                    if not is_reparse_stat(entry_stat) and stat.S_ISREG(entry_stat.st_mode):
+                        yield path, entry_stat
             except OSError as file_error:
                 _logger.debug("Error accessing %s: %s", entry.path, file_error)
                 continue

@@ -1,5 +1,5 @@
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Final
@@ -16,6 +16,15 @@ class JunkCategory(enum.StrEnum):
 
 
 GUARDED_CATEGORIES: Final = frozenset({JunkCategory.LEFTOVER})
+INSTALLER_CATEGORIES: Final = frozenset({JunkCategory.REDISTRIBUTABLE, JunkCategory.INSTALLER})
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EntryLocation:
+    resolved_path: Path
+    device: int
+    inode: int
+    file_state: tuple[int, int, int] | None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -28,6 +37,7 @@ class JunkEntry:
     game_root: Path | None = None
     display_name: str | None = None
     last_written: date | None = None
+    location: EntryLocation | None = field(default=None, compare=False, repr=False)
 
     @property
     def size_mb(self) -> float:

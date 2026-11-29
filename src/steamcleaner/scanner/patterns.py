@@ -15,18 +15,6 @@ class JunkPattern:
 
 COMMON_PATTERNS: Final[tuple[JunkPattern, ...]] = (
     JunkPattern(
-        dir_regex=re.compile(r"(directx|redist|_commonredist)", re.IGNORECASE),
-        file_extensions=frozenset({".cab", ".exe", ".msi"}),
-        category=JunkCategory.REDISTRIBUTABLE,
-        description="DirectX/VC++ redistributable installers",
-    ),
-    JunkPattern(
-        dir_regex=re.compile(r"(installer|setup)", re.IGNORECASE),
-        file_extensions=frozenset({".exe", ".msi"}),
-        category=JunkCategory.INSTALLER,
-        description="Bundled installers",
-    ),
-    JunkPattern(
         dir_regex=re.compile(r"lib/(darwin|linux)-", re.IGNORECASE),
         file_extensions=frozenset({".so", ".dylib"}),
         category=JunkCategory.CROSS_PLATFORM,

@@ -1,4 +1,6 @@
+from dataclasses import replace
 from pathlib import Path
+from queue import Queue
 from typing import TYPE_CHECKING
 
 import flet as ft
@@ -190,3 +192,32 @@ class TestToolbar:
             ]
         )
         assert_that([block.content.offset for block in blocks]).is_equal_to([ft.Offset(0, -2 / 44)] * 2)
+
+
+def test_about_dialog_centers_the_github_link(gui: SteamCleanerGUI, fake_page: MagicMock):
+    gui._on_about_click(None)
+
+    content = fake_page.show_dialog.call_args.args[0].content
+    rows = [control for control in content.controls if isinstance(control, ft.Row)]
+    assert_that(rows).is_length(1)
+    github_row = rows[0]
+    assert_that(github_row.alignment).is_equal_to(ft.MainAxisAlignment.CENTER)
+    assert_that(github_row.controls).is_length(1)
+    github_button = github_row.controls[0]
+    assert isinstance(github_button, ft.TextButton)
+    assert_that(github_button.content).is_equal_to("GitHub")
+    assert_that(github_button.url).is_equal_to("https://github.com/Solganis/SteamCleaner")
+
+
+def test_scan_batches_keep_existing_row_controls(gui_with_ui: SteamCleanerGUI):
+    found: Queue[JunkEntry] = Queue()
+    found.put(ENTRY_SMALL)
+    gui_with_ui._drain_found_queue(found)
+    old_row = gui_with_ui._results_list.controls[0]
+
+    found.put(ENTRY_LARGE)
+    found.put(replace(ENTRY_LARGE, client_name="Another source"))
+    gui_with_ui._drain_found_queue(found)
+
+    assert_that(gui_with_ui._results_list.controls).is_length(2)
+    assert_that(gui_with_ui._results_list.controls[-1] is old_row).is_true()

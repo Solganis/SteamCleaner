@@ -374,7 +374,10 @@ class TestLeftoverGames:
         lstat = Path.lstat
 
         def carry_another_time(path: Path):
-            return SimpleNamespace(st_size=3000, st_mtime=written) if path.name == "save.dat" else lstat(path)
+            details = lstat(path)
+            if path.name == "save.dat":
+                return SimpleNamespace(st_size=details.st_size, st_mode=details.st_mode, st_mtime=written)
+            return details
 
         monkeypatch.setattr(Path, "lstat", carry_another_time)
 
@@ -407,6 +410,25 @@ class TestLeftoverGames:
 
 
 class TestLeftoverIsCheckedAgainBeforeDeletion:
+    def test_steam_cache_outside_a_game_has_no_install_script_to_check(self, tmp_path: Path):
+        root = tmp_path / "Steam" / "steamapps" / "shadercache"
+        cache = JunkEntry(
+            path=root / "123", game_root=root, category=JunkCategory.SHADER_CACHE, size_bytes=1024, client_name="Steam"
+        )
+
+        assert_that(_make_client(tmp_path).still_offers(cache)).is_true()
+
+    def test_leftover_is_protected_if_a_nested_library_appears_after_the_scan(self, tmp_path: Path):
+        library = _make_library(tmp_path)
+        _install(library, 10, "Installed Game")
+        leftover_dir = _leave_behind(library, "Old Game", {"save.dat": (3000, IN_2021)})
+        (leftover,) = _scan(library)
+        nested = leftover_dir / "backup" / "steamapps"
+        nested.mkdir(parents=True)
+        (nested / "appmanifest_20.acf").touch()
+
+        assert_that(_make_client(library).still_offers(leftover)).is_false()
+
     def test_leftover_still_stands_while_no_manifest_names_it(self, tmp_path: Path):
         library = _make_library(tmp_path)
         _install(library, 10, "Installed Game")

@@ -1,7 +1,7 @@
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set
+from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set, write_game_fixture
 
 from steamcleaner.clients.gog import GogClient
 from steamcleaner.models.junk import JunkCategory
@@ -35,7 +35,7 @@ def _make_gog_env(
                 subdir = game_dir / subdir_name if subdir_name else game_dir
                 subdir.mkdir(parents=True, exist_ok=True)
                 for filename in files:
-                    (subdir / filename).write_bytes(b"\x00" * 1024)
+                    write_game_fixture(subdir / filename)
 
     platform = FakePlatformAdapter(
         home_dir=home,
@@ -128,9 +128,9 @@ class TestGogRedistScan:
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(redist[0].size_bytes).is_equal_to(2048)
-        assert_that(redist[0].client_name).is_equal_to("GOG Galaxy")
+        assert_that([entry.path.name for entry in redist]).is_equal_to(["vcredist.exe"])
+        assert_that({entry.size_bytes for entry in redist}).is_equal_to({1024})
+        assert_that({entry.client_name for entry in redist}).is_equal_to({"GOG Galaxy"})
 
     def test_ignores_non_junk_extensions(self, tmp_path: Path):
         _platform, client = _make_gog_env(
@@ -241,7 +241,7 @@ class TestGogUnicode:
         assert_that(entries).is_length(1)
 
     def test_cjk_game_name(self, tmp_path: Path):
-        _platform, client = _make_gog_env(tmp_path, games={"ゲームテスト": {"redist": ["setup.msi"]}})
+        _platform, client = _make_gog_env(tmp_path, games={"ゲームテスト": {"redist": ["vcredist.exe"]}})
         entries = list(client.scan_junk())
         assert_that(entries).is_length(1)
 
@@ -372,7 +372,7 @@ class TestGogWinePrefix:
         game_dir = prefix / "GOG Games" / "Witcher3"
         redist = game_dir / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vcredist.exe")
         platform = FakePlatformAdapter(
             home_dir=tmp_path / "home",
             programdata_dir=tmp_path / "ProgramData",

@@ -1,36 +1,16 @@
-import re
 from typing import TYPE_CHECKING, Final
 
 from steamcleaner.models.junk import JunkCategory, JunkEntry
-from steamcleaner.utils.fs import dir_size, walk_files
+from steamcleaner.utils.fs import dir_size, locate_entry, walk_file_stats
+from steamcleaner.utils.installers import is_installer_candidate, redistributable_label
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-REDIST_DIR_RE: Final = re.compile(r"(directx|redist|_commonredist|miles|support|installer)", re.IGNORECASE)
-JUNK_EXTENSIONS: Final = frozenset({".cab", ".exe", ".msi", ".so", ".dll"})
 DUMP_EXTENSIONS: Final = frozenset({".dmp", ".mdmp"})
+_GAME_SUFFIXES: Final = DUMP_EXTENSIONS | {".log"}
 DEFAULT_LOG_MIN_SIZE: Final = 1024 * 1024
-
-
-def has_redist_ancestor(file_path: Path, root: Path, pattern: re.Pattern[str] = REDIST_DIR_RE) -> bool:
-    current = file_path.parent
-    while current != root:
-        if pattern.search(current.name):
-            return True
-        current = current.parent
-    return False
-
-
-def find_redist_root(file_path: Path, root: Path, pattern: re.Pattern[str] = REDIST_DIR_RE) -> Path | None:
-    current = file_path.parent
-    topmost = None
-    while current != root:
-        if pattern.search(current.name):
-            topmost = current
-        current = current.parent
-    return topmost
 
 
 def scan_cache_dir(
@@ -67,17 +47,22 @@ def scan_launcher_logs(
         if not logs_dir.is_dir():
             continue
         root = game_root or logs_dir.parent
-        for file_path, size in walk_files(logs_dir):
+        for file_path, observed in walk_file_stats(logs_dir, identify=lambda path: path.suffix.lower() == ".log"):
             if cancel_check():
                 return
-            if file_path.suffix.lower() == ".log" and size >= log_min_size:
+            if file_path.suffix.lower() == ".log" and observed.st_size >= log_min_size:
+                try:
+                    location = locate_entry(file_path, root, observed=observed)
+                except OSError:
+                    continue
                 yield JunkEntry(
                     path=file_path,
                     category=JunkCategory.OLD_LOG,
-                    size_bytes=size,
+                    size_bytes=observed.st_size,
                     client_name=client_name,
                     description=description,
                     game_root=root,
+                    location=location,
                 )
 
 
@@ -85,53 +70,43 @@ def scan_game(
     game_dir: Path,
     client_name: str,
     cancel_check: Callable[[], bool],
-    pattern: re.Pattern[str] = REDIST_DIR_RE,
     log_min_size: int = DEFAULT_LOG_MIN_SIZE,
+    *,
+    include_redistributables: bool = True,
 ) -> Iterator[JunkEntry]:
-    found_redist: list[Path] = []
-    for file_path, size in walk_files(game_dir):
+    def is_candidate(path: Path) -> bool:
+        return path.suffix.lower() in _GAME_SUFFIXES or (
+            include_redistributables and is_installer_candidate(path, game_dir)
+        )
+
+    for file_path, observed in walk_file_stats(game_dir, identify=is_candidate):
         if cancel_check():
             return
+        size = observed.st_size
         extension = file_path.suffix.lower()
 
         if extension in DUMP_EXTENSIONS and size > 0:
-            yield JunkEntry(
-                path=file_path,
-                category=JunkCategory.CRASH_DUMP,
-                size_bytes=size,
-                client_name=client_name,
-                description=f"Crash dump in {game_dir.name}",
-                game_root=game_dir,
-            )
+            category, description = JunkCategory.CRASH_DUMP, f"Crash dump in {game_dir.name}"
+        elif extension == ".log" and size >= log_min_size:
+            category, description = JunkCategory.OLD_LOG, f"Log file in {game_dir.name}"
+        elif size > 0 and include_redistributables and is_installer_candidate(file_path, game_dir):
+            label = redistributable_label(file_path)
+            if label is None:
+                continue
+            category, description = JunkCategory.REDISTRIBUTABLE, label
+        else:
             continue
 
-        if extension == ".log" and size >= log_min_size:
-            yield JunkEntry(
-                path=file_path,
-                category=JunkCategory.OLD_LOG,
-                size_bytes=size,
-                client_name=client_name,
-                description=f"Log file in {game_dir.name}",
-                game_root=game_dir,
-            )
+        try:
+            location = locate_entry(file_path, game_dir, observed=observed)
+        except OSError:
             continue
-
-        if extension in JUNK_EXTENSIONS and has_redist_ancestor(file_path, game_dir, pattern):
-            redist_dir = find_redist_root(file_path, game_dir, pattern)
-            if redist_dir and not any(redist_dir.is_relative_to(existing) for existing in found_redist):
-                junk_size = sum(
-                    file_size
-                    for file_item, file_size in walk_files(redist_dir)
-                    if file_item.suffix.lower() in JUNK_EXTENSIONS
-                )
-                if junk_size > 0:
-                    found_redist.append(redist_dir)
-                    rel = redist_dir.relative_to(game_dir)
-                    yield JunkEntry(
-                        path=redist_dir,
-                        category=JunkCategory.REDISTRIBUTABLE,
-                        size_bytes=junk_size,
-                        client_name=client_name,
-                        description=f"{game_dir.name}/{rel}",
-                        game_root=game_dir,
-                    )
+        yield JunkEntry(
+            path=file_path,
+            category=category,
+            size_bytes=size,
+            client_name=client_name,
+            description=description,
+            game_root=game_dir,
+            location=location,
+        )

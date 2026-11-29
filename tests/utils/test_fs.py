@@ -10,10 +10,41 @@ from unittest.mock import patch
 import pytest
 from assertpy import assert_that
 
-from steamcleaner.utils.fs import dir_size, format_size, is_reparse_point, list_subdirs, safe_rmtree, walk_files
+from steamcleaner.utils.fs import (
+    dir_size,
+    format_size,
+    is_reparse_point,
+    list_subdirs,
+    locate_entry,
+    safe_rmtree,
+    walk_files,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+
+
+def test_locate_entry_rejects_a_symlink_leaf(tmp_path: Path):
+    target = tmp_path / "original"
+    target.touch()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+
+    with pytest.raises(OSError, match="Cannot verify path identity"):
+        locate_entry(link)
+
+
+def test_locate_entry_requires_a_trusted_root_for_an_alias(tmp_path: Path):
+    root = tmp_path / "original"
+    root.mkdir()
+    (root / "installer").touch()
+    link = tmp_path / "link"
+    link.symlink_to(root, target_is_directory=True)
+    target = link / "installer"
+
+    with pytest.raises(OSError, match="Path crosses a symlink or junction"):
+        locate_entry(target)
+    assert_that(locate_entry(target, link).resolved_path).is_equal_to(root / "installer")
 
 
 class _InaccessibleDirEntry:

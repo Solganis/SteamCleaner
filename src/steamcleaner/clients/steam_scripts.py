@@ -268,13 +268,24 @@ def _is_done(step: InstallStep, platform: PlatformAdapter) -> bool | None:
     return recorded is not None and recorded >= step.completion_minimum
 
 
+def list_app_manifests(library: Path) -> list[Path]:
+    return sorted(path for path in (library / "steamapps").iterdir() if path.match("appmanifest_*.acf"))
+
+
 def collect_installer_evidence(library: Path, platform: PlatformAdapter) -> InstallerEvidence:
+    try:
+        manifests = list_app_manifests(library)
+    except OSError as error:
+        _logger.warning("Keeping Steam library whose manifests cannot be listed: %s", error)
+        return InstallerEvidence(
+            needed=frozenset(), finished={}, kept_whole=frozenset({library / "steamapps" / "common"})
+        )
     needed: set[Path] = set()
     recorded_as_done: dict[Path, str] = {}
     kept_whole: set[Path] = set()
     described: set[Path] = set()
     every_manifest_read = True
-    for manifest_path in sorted((library / "steamapps").glob("appmanifest_*.acf")):
+    for manifest_path in manifests:
         game = read_game_scripts(manifest_path, library)
         if game is None:
             _logger.info(

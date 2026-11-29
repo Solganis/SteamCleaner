@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, serialize_vdf
+from helpers import FakePlatformAdapter, serialize_vdf, write_game_fixture, write_redistributable_fixture
 
 from steamcleaner.clients.steam import SteamClient
 from steamcleaner.clients.steam_scripts import (
@@ -72,7 +72,7 @@ def _install_game(
     for windows_relative_path, size in (files or {}).items():
         target = _in_game(game_dir, windows_relative_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"\x00" * size)
+        write_game_fixture(target, size)
     for script_name, script in scripts.items():
         script_path = _in_game(game_dir, script_name)
         script_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1100,6 +1100,31 @@ class TestSteamClientInstallers:
         platform.set_registry("HKLM", r"SOFTWARE\Wow6432Node\Valve\Steam", "InstallPath", str(library))
         return SteamClient(platform, ExclusionRegistry())
 
+    def test_rechecks_redist_when_another_step_needs_it(self, library: Path):
+        program = r"%INSTALLDIR%\_CommonRedist\vcredist.exe"
+        setup: VdfDict = {"HasRunKey": HIVE + SETUP_KEY, "process 1": program}
+        body: VdfDict = {"Run Process": {"Setup": setup}}
+        game_dir = _install_game(library, "Game", {"install.vdf": body}, {program: 4000})
+        script = game_dir / "install.vdf"
+        client = self._client(library, _recorded((SETUP_KEY, "Setup")))
+        (entry,) = client.scan_safe()
+
+        updated: VdfDict = {"Run Process": {"Setup": setup, "Repair": {"process 1": program}}}
+        script.write_text(serialize_vdf({"InstallScript": updated}), encoding="utf-8")
+
+        assert_that(client.still_offers(entry)).is_false()
+
+    def test_rechecks_installer_when_its_completion_record_changes(self, library: Path):
+        _install_game(library, "Game", {"InstallScript.vdf": DOTNET_SCRIPT}, {DOTNET_PROGRAM: 5000})
+        platform = _recorded((DOTNET_KEY, "DotNetCore"))
+        client = self._client(library, platform)
+        (entry,) = client.scan_safe()
+        assert_that(client.still_offers(entry)).is_true()
+
+        platform.set_registry_dword("HKLM", DOTNET_KEY, "DotNetCore", 0)
+
+        assert_that(client.still_offers(entry)).is_false()
+
     def test_installer_whose_step_has_its_record_is_offered_with_the_evidence(self, library: Path):
         game_dir = _install_game(
             library, "Baldurs Gate 3", {"InstallScript.vdf": DOTNET_SCRIPT}, {DOTNET_PROGRAM: 5000}
@@ -1115,7 +1140,7 @@ class TestSteamClientInstallers:
                     _in_game(game_dir, DOTNET_PROGRAM),
                     JunkCategory.INSTALLER,
                     5000,
-                    "Installer in Baldurs Gate 3, Steam install step recorded as complete (DotNetCore)",
+                    ".NET Runtime, Steam install step recorded as complete (DotNetCore)",
                     game_dir,
                 )
             ]
@@ -1125,6 +1150,16 @@ class TestSteamClientInstallers:
         _install_game(library, "Baldurs Gate 3", {"InstallScript.vdf": DOTNET_SCRIPT}, {DOTNET_PROGRAM: 5000})
 
         assert_that(list(self._client(library).scan_safe())).is_empty()
+
+    def test_completed_step_does_not_make_a_game_program_an_installer(self, library: Path):
+        program = r"%INSTALLDIR%\support\vcredist.exe"
+        body: VdfDict = {"Run Process": {"Setup": {"HasRunKey": HIVE + SETUP_KEY, "process 1": program}}}
+        game_dir = _install_game(library, "Game", {"install.vdf": body}, {program: 4000})
+        write_redistributable_fixture(_in_game(game_dir, program), product="Example Game Launcher", size=4000)
+
+        client = self._client(library, _recorded((SETUP_KEY, "Setup")))
+
+        assert_that(list(client.scan_safe())).is_empty()
 
     @pytest.mark.parametrize("link_target", [".", ".."], ids=["the-game-directory", "above-the-game-directory"])
     def test_step_whose_program_is_a_link_to_the_game_directory_keeps_the_whole_game(
@@ -1144,71 +1179,72 @@ class TestSteamClientInstallers:
 
         assert_that(entries).is_empty()
 
-    def test_redist_directory_holding_a_needed_installer_is_kept(self, library: Path, caplog):
+    def test_completion_for_one_package_does_not_release_another(self, library: Path):
         program = r"%INSTALLDIR%\_CommonRedist\vcredist\2019\vc_redist.x64.exe"
         key = r"Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"
-        script: VdfDict = {"Run Process": {"x64 14.28": {"HasRunKey": HIVE + key, "process 1": program}}}
-        files = {program: 4000, r"%INSTALLDIR%\OtherRedist\dxsetup.exe": 700}
+        directx = r"%INSTALLDIR%\OtherRedist\dxsetup.exe"
+        script: VdfDict = {
+            "Run Process": {
+                "x64 14.28": {"HasRunKey": HIVE + key, "process 1": program},
+                "DirectX": {"HasRunKey": HIVE + SETUP_KEY, "process 1": directx},
+            }
+        }
+        files = {program: 4000, directx: 1800}
         game_dir = _install_game(library, "Old Game", {"installscript.vdf": script}, files)
 
-        with caplog.at_level("INFO", logger="steamcleaner.clients.steam"):
-            entries = list(self._client(library).scan_safe())
+        entries = list(self._client(library, _recorded((SETUP_KEY, "DirectX"))).scan_safe())
 
-        assert_that([entry.path for entry in entries]).is_equal_to([game_dir / "OtherRedist"])
-        assert_that(caplog.messages).is_equal_to(
-            [f"Kept, an install script of Steam may still need it: {game_dir / '_CommonRedist'}"]
-        )
+        assert_that([entry.path for entry in entries]).is_equal_to([_in_game(game_dir, directx)])
 
     def test_entry_found_after_a_kept_one_is_still_offered(self, library: Path):
-        program = r"%INSTALLDIR%\_CommonRedist\vc_redist.x64.exe"
+        program = r"%INSTALLDIR%\_CommonRedist\protected.dmp"
         script: VdfDict = {"Run Process": {"x64": {"process 1": program}}}
-        files = {program: 4000, r"%INSTALLDIR%\OtherRedist\dxsetup.exe": 700}
+        files = {program: 4000, r"%INSTALLDIR%\OtherRedist\crash.dmp": 700}
         game_dir = _install_game(library, "Old Game", {"installscript.vdf": script}, files)
         found_in_this_order = [
             JunkEntry(
-                path=game_dir / directory_name,
-                category=JunkCategory.REDISTRIBUTABLE,
+                path=_in_game(game_dir, filename),
+                category=JunkCategory.CRASH_DUMP,
                 size_bytes=1,
                 client_name="Steam",
                 game_root=game_dir,
             )
-            for directory_name in ("_CommonRedist", "OtherRedist")
+            for filename in files
         ]
 
         with patch("steamcleaner.clients.steam.scan_game", return_value=iter(found_in_this_order)):
             entries = list(self._client(library).scan_safe())
 
         assert_that([(entry.path, entry.size_bytes) for entry in entries]).is_equal_to(
-            [(game_dir / "OtherRedist", 700)]
+            [(game_dir / "OtherRedist" / "crash.dmp", 700)]
         )
 
     def test_recorded_installer_inside_a_directory_another_step_needs_is_not_offered(self, library: Path):
         script: VdfDict = {
             "Run Process": {
-                "Setup": {"HasRunKey": HIVE + SETUP_KEY, "process 1": r"%INSTALLDIR%\payload\setup.exe"},
+                "Setup": {"HasRunKey": HIVE + SETUP_KEY, "process 1": r"%INSTALLDIR%\payload\vcredist.exe"},
                 "Repair": {"process 1": r"%WinDir%\system32\cmd.exe", "command 1": r'/c dir "%INSTALLDIR%\payload"'},
+                "DirectX": {"HasRunKey": HIVE + SETUP_KEY, "process 1": r"%INSTALLDIR%\OtherRedist\dxsetup.exe"},
             }
         }
-        files = {r"%INSTALLDIR%\payload\setup.exe": 4000, r"%INSTALLDIR%\OtherRedist\dxsetup.exe": 700}
+        files = {r"%INSTALLDIR%\payload\vcredist.exe": 4000, r"%INSTALLDIR%\OtherRedist\dxsetup.exe": 1800}
         game_dir = _install_game(library, "Odd Game", {"install.vdf": script}, files)
 
-        entries = list(self._client(library, _recorded((SETUP_KEY, "Setup"))).scan_safe())
+        entries = list(self._client(library, _recorded((SETUP_KEY, "Setup"), (SETUP_KEY, "DirectX"))).scan_safe())
 
-        assert_that([entry.path for entry in entries]).is_equal_to([game_dir / "OtherRedist"])
+        assert_that([entry.path for entry in entries]).is_equal_to([game_dir / "OtherRedist" / "dxsetup.exe"])
 
-    def test_without_a_registry_a_keyed_installer_is_judged_by_directory_name_alone(self, library: Path):
+    def test_without_a_registry_a_keyed_installer_is_kept(self, library: Path):
         program = r"%INSTALLDIR%\_CommonRedist\vcredist\2019\vc_redist.x64.exe"
         script: VdfDict = {"Run Process": {"x64 14.28": {"HasRunKey": HIVE + SETUP_KEY, "process 1": program}}}
         files = {program: 4000, r"%INSTALLDIR%\DotNetCore\runtime.exe": 700}
-        game_dir = _install_game(library, "Old Game", {"installscript.vdf": script}, files)
+        _install_game(library, "Old Game", {"installscript.vdf": script}, files)
 
         entries = list(self._client(library, FakePlatformAdapter(has_registry=False)).scan_safe())
 
-        assert_that([(entry.path, entry.category) for entry in entries]).is_equal_to(
-            [(game_dir / "_CommonRedist", JunkCategory.REDISTRIBUTABLE)]
-        )
+        assert_that(entries).is_empty()
 
-    def test_redist_directory_whose_installer_has_its_record_is_offered_once(self, library: Path):
+    def test_redist_installer_with_completion_record_is_offered_once(self, library: Path):
         program = r"%INSTALLDIR%\_CommonRedist\vcredist\2019\vc_redist.x64.exe"
         key = r"Software\Valve\Steam\Apps\CommonRedist\vcredist\2019"
         script: VdfDict = {"Run Process": {"x64 14.28": {"HasRunKey": HIVE + key, "process 1": program}}}
@@ -1217,7 +1253,7 @@ class TestSteamClientInstallers:
         entries = list(self._client(library, _recorded((key, "x64 14.28"))).scan_safe())
 
         assert_that([(entry.path, entry.category) for entry in entries]).is_equal_to(
-            [(game_dir / "_CommonRedist", JunkCategory.REDISTRIBUTABLE)]
+            [(_in_game(game_dir, program), JunkCategory.INSTALLER)]
         )
 
     def test_finished_installer_already_found_as_a_file_is_offered_once(self, library: Path):
@@ -1239,11 +1275,8 @@ class TestSteamClientInstallers:
             entries = list(self._client(library).scan_safe())
 
         assert_that(entries).is_empty()
-        assert_that(sorted(caplog.messages)).is_equal_to(
-            sorted(
-                f"Kept, an install script of Steam may still need it: {kept}"
-                for kept in (game_dir / "_CommonRedist", game_dir / "crash.dmp")
-            )
+        assert_that(caplog.messages).is_equal_to(
+            [f"Kept, an install script of Steam may still need it: {game_dir / 'crash.dmp'}"]
         )
 
     def test_finished_installer_that_is_gone_is_not_offered(self, library: Path):
@@ -1261,8 +1294,8 @@ class TestSteamClientInstallers:
 
     @pytest.mark.parametrize("first_program_is", ["gone", "a directory"])
     def test_installer_after_one_that_cannot_be_offered_is_still_offered(self, library: Path, first_program_is: str):
-        first_program = r"%INSTALLDIR%\tools\first.exe"
-        second_program = r"%INSTALLDIR%\tools\second.exe"
+        first_program = r"%INSTALLDIR%\tools\vcredist.exe"
+        second_program = r"%INSTALLDIR%\tools\dxsetup.exe"
         step: VdfDict = {"HasRunKey": HIVE + SETUP_KEY, "process 1": first_program, "process 2": second_program}
         script: VdfDict = {"Run Process": {"Setup": step}}
         game_dir = _install_game(library, "Odd Game", {"install.vdf": script}, {second_program: 4000})
@@ -1277,7 +1310,7 @@ class TestSteamClientInstallers:
         )
 
     def test_finished_installers_of_two_games_are_each_offered_under_their_own_game(self, library: Path):
-        tool = r"%INSTALLDIR%\tools\setup.exe"
+        tool = r"%INSTALLDIR%\tools\vcredist.exe"
         tool_script: VdfDict = {"Run Process": {"Setup": {"HasRunKey": HIVE + SETUP_KEY, "process 1": tool}}}
         read_first = _install_game(library, "Alpha", {"InstallScript.vdf": DOTNET_SCRIPT}, {DOTNET_PROGRAM: 5000})
         read_second = _install_game(library, "Beta Game", {"install.vdf": tool_script}, {tool: 4000})

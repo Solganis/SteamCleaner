@@ -18,7 +18,7 @@ _BUILTIN_PATTERNS = [exclusion.pattern for exclusion in BUILTIN_EXCLUSIONS]
 
 
 def _make_entry(path: Path) -> JunkEntry:
-    return JunkEntry(path=path, category=JunkCategory.REDISTRIBUTABLE, size_bytes=_ENTRY_SIZE, client_name="Steam")
+    return JunkEntry(path=path, category=JunkCategory.SHADER_CACHE, size_bytes=_ENTRY_SIZE, client_name="Steam")
 
 
 class TestCleanEngineReparseGateProperties:

@@ -1,12 +1,11 @@
 import json
 import logging
-import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from steamcleaner.clients.base import GameClient
 from steamcleaner.clients.registry import ClientRegistry
-from steamcleaner.clients.shared import REDIST_DIR_RE, scan_game, scan_launcher_logs
+from steamcleaner.clients.shared import scan_game, scan_launcher_logs
 from steamcleaner.models.junk import JunkCategory, JunkEntry
 from steamcleaner.utils.fs import dir_size, list_subdirs
 
@@ -14,11 +13,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 _logger = logging.getLogger(__name__)
-
-_EPIC_REDIST_DIR_RE: Final = re.compile(
-    REDIST_DIR_RE.pattern + r"|prerequisites",
-    re.IGNORECASE,
-)
 
 
 @ClientRegistry.register
@@ -55,10 +49,10 @@ class EpicClient(GameClient):
                 if item_file.suffix == ".item" and item_file.is_file():
                     try:
                         data = json.loads(item_file.read_text(encoding="utf-8", errors="replace"))
-                        install_location = data.get("InstallLocation", "")
-                        if install_location:
+                        install_location = data.get("InstallLocation") if isinstance(data, dict) else None
+                        if isinstance(install_location, str) and install_location:
                             candidate = Path(install_location)
-                            if candidate.is_dir() and candidate not in paths:
+                            if candidate.is_absolute() and candidate.is_dir() and candidate not in paths:
                                 _logger.debug("Epic manifest %s -> %s", item_file.name, candidate)
                                 paths.append(candidate)
                     except (json.JSONDecodeError, OSError):  # fmt: skip  # cosmic-ray (parso) lacks PEP 758
@@ -97,7 +91,7 @@ class EpicClient(GameClient):
         for game_dir in self.game_install_paths():
             if self.cancelled:
                 return
-            yield from scan_game(game_dir, self.name, lambda: self.cancelled, pattern=_EPIC_REDIST_DIR_RE)
+            yield from scan_game(game_dir, self.name, lambda: self.cancelled)
 
         if self.cancelled:
             return

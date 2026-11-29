@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set
+from helpers import FakePlatformAdapter, scan_cancelling_after, scan_with_cancel_already_set, write_game_fixture
 
 from steamcleaner.clients.epic import EpicClient
 from steamcleaner.models.junk import JunkCategory
@@ -39,7 +39,7 @@ def _make_epic_env(
                 subdir = game_dir / subdir_name if subdir_name else game_dir
                 subdir.mkdir(parents=True, exist_ok=True)
                 for filename in files:
-                    (subdir / filename).write_bytes(b"\x00" * 1024)
+                    write_game_fixture(subdir / filename)
 
     if manifest_locations:
         manifests_dir = programdata / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
@@ -129,6 +129,20 @@ class TestEpicGameDiscovery:
         paths = client.game_install_paths()
         assert_that(paths).is_length(0)
 
+    @pytest.mark.parametrize(
+        "malformed",
+        [[], {"InstallLocation": 42}, {"InstallLocation": "."}],
+        ids=["array", "nonstring-path", "relative"],
+    )
+    def test_manifest_with_wrong_types_does_not_block_valid_entries(self, tmp_path: Path, malformed):
+        installed = tmp_path / "CustomGames" / "Game"
+        installed.mkdir(parents=True)
+        _, client = _make_epic_env(tmp_path, manifest_locations=[installed])
+        manifests = tmp_path / "ProgramData" / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests"
+        (manifests / "malformed.item").write_text(json.dumps(malformed), encoding="utf-8")
+
+        assert_that(client.game_install_paths()).is_equal_to([installed])
+
     def test_no_duplicate_paths(self, tmp_path: Path):
         _platform, client = _make_epic_env(tmp_path, games={"Fortnite": {"": []}})
         game_path = tmp_path / "ProgramFiles" / "Epic Games" / "Fortnite"
@@ -172,18 +186,18 @@ class TestEpicRedistScan:
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(redist[0].size_bytes).is_equal_to(2048)
-        assert_that(redist[0].client_name).is_equal_to("Epic Games")
+        assert_that([entry.path.name for entry in redist]).is_equal_to(["vcredist.exe"])
+        assert_that({entry.size_bytes for entry in redist}).is_equal_to({1024})
+        assert_that({entry.client_name for entry in redist}).is_equal_to({"Epic Games"})
 
-    def test_finds_prerequisites(self, tmp_path: Path):
+    def test_keeps_unknown_program_in_prerequisites(self, tmp_path: Path):
         _platform, client = _make_epic_env(
             tmp_path,
             games={"Fortnite": {"Prerequisites": ["EpicPrereqSetup.exe"]}},
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
+        assert_that(redist).is_empty()
 
     def test_ignores_non_junk_extensions(self, tmp_path: Path):
         _platform, client = _make_epic_env(
@@ -194,20 +208,20 @@ class TestEpicRedistScan:
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
         assert_that(redist).is_length(0)
 
-    def test_nested_redist_no_duplicates(self, tmp_path: Path):
+    def test_finds_installers_in_nested_directories(self, tmp_path: Path):
         _platform, client = _make_epic_env(
             tmp_path,
             games={
                 "Fortnite": {
-                    "__Installer": ["setup.exe"],
+                    "__Installer": ["vcredist.exe"],
                     "__Installer/directx/redist": ["dxsetup.exe"],
                 },
             },
         )
         entries = list(client.scan_junk())
         redist = [entry for entry in entries if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(redist).is_length(1)
-        assert_that(str(redist[0].path)).contains("__Installer")
+        assert_that(redist).is_length(2)
+        assert_that({entry.path.name for entry in redist}).is_equal_to({"vcredist.exe", "dxsetup.exe"})
 
 
 class TestEpicDumpScan:
@@ -348,7 +362,7 @@ class TestEpicUnicode:
     def test_cjk_game_name(self, tmp_path: Path):
         _platform, client = _make_epic_env(
             tmp_path,
-            games={"ゲームテスト": {"redist": ["setup.msi"]}},
+            games={"ゲームテスト": {"redist": ["vcredist.exe"]}},
         )
         entries = list(client.scan_junk())
         assert_that(entries).is_length(1)
@@ -459,7 +473,7 @@ class TestEpicWinePrefix:
         game_dir = prefix / "Program Files" / "Epic Games" / "Fortnite"
         redist = game_dir / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 1024)
+        write_game_fixture(redist / "vcredist.exe")
         platform = FakePlatformAdapter(home_dir=tmp_path / "home", wine_prefix_dirs=[prefix])
         client = EpicClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())

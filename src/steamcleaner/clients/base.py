@@ -3,7 +3,7 @@ import logging
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from steamcleaner.utils.fs import disk_usage
+from steamcleaner.utils.fs import disk_usage, locate_entry
 
 if TYPE_CHECKING:
     import threading
@@ -58,9 +58,16 @@ class GameClient(abc.ABC):
                 if self._exclusions.is_excluded(entry.path):
                     _logger.info("Excluded by safety filter: %s", entry.path)
                     continue
-                reclaimable_bytes = disk_usage(entry.path, self._platform)
+                try:
+                    location = locate_entry(entry.path, entry.game_root)
+                except OSError as error:
+                    _logger.debug("Cannot verify %s: %s", entry.path, error)
+                    continue
+                if entry.location is not None and entry.location != location:
+                    continue
+                reclaimable_bytes = disk_usage(location.resolved_path, self._platform)
                 if reclaimable_bytes > 0:
-                    yield replace(entry, size_bytes=reclaimable_bytes)
+                    yield replace(entry, size_bytes=reclaimable_bytes, location=location)
                 else:
                     _logger.info("Nothing to reclaim: %s", entry.path)
         finally:

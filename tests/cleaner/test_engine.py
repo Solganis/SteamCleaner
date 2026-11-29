@@ -1,17 +1,20 @@
 import logging
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from assertpy import assert_that
-from helpers import FakePlatformAdapter
+from helpers import FakePlatformAdapter, write_game_fixture
 
 from steamcleaner.cleaner.engine import CleanEngine, CleanStats
 from steamcleaner.models.junk import JunkCategory, JunkEntry
 from steamcleaner.models.scan_result import ScanResult
+from steamcleaner.platform.base import TrashRefusedError
 from steamcleaner.scanner.exclusions import ExclusionRegistry
+from steamcleaner.utils.fs import locate_entry
 
 if TYPE_CHECKING:
     import os
@@ -19,7 +22,7 @@ if TYPE_CHECKING:
     from steamcleaner.platform.base import FileAllocation
 
 
-def _make_entry(path: Path, size: int = 1024, category: JunkCategory = JunkCategory.REDISTRIBUTABLE) -> JunkEntry:
+def _make_entry(path: Path, size: int = 1024, category: JunkCategory = JunkCategory.SHADER_CACHE) -> JunkEntry:
     return JunkEntry(
         path=path,
         category=category,
@@ -69,6 +72,231 @@ class TestCleanEngineDryRun:
 
         assert_that(callback_log).is_length(1)
         assert_that(callback_log[0][1]).is_true()
+
+
+class TestScannedPathSafety:
+    def test_installer_without_version_evidence_is_kept_even_with_client_approval(self, tmp_path: Path):
+        candidate = tmp_path / "vcredist.exe"
+        candidate.write_bytes(b"This is a game file")
+        result = ScanResult(entries=[_make_entry(candidate, category=JunkCategory.REDISTRIBUTABLE)])
+
+        outcome = CleanEngine(use_trash=False, dry_run=True, still_offered=lambda entry: True).clean(result)
+
+        assert_that(outcome.deleted).is_zero()
+        assert_that(outcome.errors[0]).contains("installer metadata could not be confirmed")
+
+    def test_valid_installer_requires_a_cleanup_validator(self, tmp_path: Path):
+        candidate = tmp_path / "vcredist.exe"
+        write_game_fixture(candidate)
+        result = ScanResult(entries=[_make_entry(candidate, category=JunkCategory.REDISTRIBUTABLE)])
+
+        unchecked = CleanEngine(use_trash=False, dry_run=True).clean(result)
+        checked = CleanEngine(use_trash=False, dry_run=True, still_offered=lambda entry: True).clean(result)
+
+        assert_that(unchecked.deleted).is_zero()
+        assert_that(checked.deleted).is_equal_to(1)
+        assert_that(candidate).exists()
+
+    def test_installer_is_rechecked_after_trash_refusal(self, tmp_path: Path):
+        candidate = tmp_path / "vcredist.exe"
+        write_game_fixture(candidate)
+        entry = _make_entry(candidate, category=JunkCategory.REDISTRIBUTABLE)
+        platform = FakePlatformAdapter()
+        cleaner = CleanEngine(platform=platform, delete_for_good=[candidate], still_offered=lambda entry: True)
+
+        with (
+            patch.object(platform, "send_to_trash", side_effect=TrashRefusedError) as recycle,
+            patch(
+                "steamcleaner.cleaner.engine.redistributable_label",
+                side_effect=["Visual C++ Redistributable", None],
+            ) as reread_metadata,
+            patch.object(cleaner, "_delete") as delete,
+        ):
+            outcome = cleaner.clean(ScanResult(entries=[entry]))
+
+        recycle.assert_called_once_with(candidate)
+        assert_that(reread_metadata.call_count).is_equal_to(2)
+        delete.assert_not_called()
+        assert_that(outcome.errors[0]).contains("installer metadata could not be confirmed")
+
+    def test_keeps_cache_holding_a_steam_library(self, tmp_path: Path):
+        cache = tmp_path / "cache"
+        nested = cache / "backup" / "steamapps"
+        nested.mkdir(parents=True)
+        manifest = nested / "appmanifest_42.acf"
+        manifest.touch()
+
+        result = CleanEngine(use_trash=False).clean(ScanResult(entries=[_make_entry(cache)]))
+
+        assert_that(manifest).exists()
+        assert_that(result.skipped).is_equal_to(1)
+
+    def test_checks_for_protected_files_created_during_client_validation(self, tmp_path: Path):
+        cache = tmp_path / "cache"
+        cache.mkdir()
+        protected = cache / "save.dat"
+        exclusions = ExclusionRegistry()
+        exclusions.add("save.dat", "Save data")
+
+        def validate(_entry: JunkEntry) -> bool:
+            protected.touch()
+            return True
+
+        cleaner = CleanEngine(use_trash=False, exclusions=exclusions, still_offered=validate)
+        result = cleaner.clean(ScanResult(entries=[_make_entry(cache)]))
+
+        assert_that(protected).exists()
+        assert_that(result.skipped).is_equal_to(1)
+
+    def test_requires_rescan_for_legacy_redist_directory(self, tmp_path: Path):
+        folder = tmp_path / "support"
+        folder.mkdir()
+        (folder / "setup.exe").touch()
+        document = folder / "notes.pdf"
+        document.write_bytes(b"important document")
+        directory_entry = _make_entry(folder, category=JunkCategory.REDISTRIBUTABLE)
+
+        result = CleanEngine(use_trash=False).clean(ScanResult(entries=[directory_entry]))
+
+        assert_that(document).exists()
+        assert_that(document.read_bytes()).is_equal_to(b"important document")
+        assert_that(result.errors[0]).contains("Rescan")
+
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_refuses_known_mounts_even_on_same_device(self, tmp_path: Path, nested: bool):
+        folder = tmp_path / "cache"
+        folder.mkdir()
+        mount = folder / "nested" if nested else folder
+        mount.mkdir(exist_ok=True)
+        (mount / "data").touch()
+        platform = FakePlatformAdapter()
+
+        with patch.object(platform, "mount_points", return_value=frozenset({mount})):
+            result = CleanEngine(use_trash=False, platform=platform).clean(ScanResult(entries=[_make_entry(folder)]))
+
+        assert_that(mount / "data").exists()
+        assert_that(result.errors[0]).contains("Skipped mount")
+
+    @pytest.mark.parametrize("inside_game", [False, True], ids=["library-mount", "inside-game"])
+    def test_file_below_a_mount_checks_the_game_boundary(self, tmp_path: Path, inside_game: bool):
+        library = tmp_path / "library"
+        game = library / "game"
+        support = game / "support"
+        support.mkdir(parents=True)
+        target = support / "setup.exe"
+        target.touch()
+        entry = replace(_make_entry(target), game_root=game, location=locate_entry(target, game))
+        platform = FakePlatformAdapter()
+        mount = support if inside_game else library
+
+        with patch.object(platform, "mount_points", return_value=frozenset({mount})):
+            result = CleanEngine(use_trash=False, platform=platform).clean(ScanResult(entries=[entry]))
+
+        assert_that(target.exists()).is_equal_to(inside_game)
+        assert_that(result.skipped).is_equal_to(int(inside_game))
+
+    def test_refuses_replaced_parent_symlink(self, tmp_path: Path):
+        source = tmp_path / "game" / "logs"
+        source.mkdir(parents=True)
+        path = source / "game.log"
+        path.write_bytes(b"old log")
+        entry = replace(_make_entry(path), game_root=source.parent, location=locate_entry(path, source.parent))
+        source.rename(source.with_name("old-logs"))
+        unrelated = tmp_path / "unrelated"
+        unrelated.mkdir()
+        protected = unrelated / path.name
+        protected.write_bytes(b"save data")
+        source.symlink_to(unrelated, target_is_directory=True)
+
+        outcome = CleanEngine(use_trash=False).clean(ScanResult(entries=[entry]))
+
+        assert_that(outcome.skipped).is_equal_to(1)
+        assert_that(protected.read_bytes()).is_equal_to(b"save data")
+
+    def test_refuses_a_different_file_at_the_same_path(self, tmp_path: Path):
+        path = tmp_path / "original.log"
+        path.write_bytes(b"old log")
+        entry = replace(_make_entry(path), location=locate_entry(path))
+        path.rename(tmp_path / "old.log")
+        path.write_bytes(b"new file")
+
+        outcome = CleanEngine(use_trash=False).clean(ScanResult(entries=[entry]))
+
+        assert_that(outcome.errors[0]).contains("changed since the scan")
+        assert_that(path.read_bytes()).is_equal_to(b"new file")
+
+    def test_rechecks_identity_after_client_validation(self, tmp_path: Path):
+        path = tmp_path / "stale.log"
+        path.write_bytes(b"old log")
+
+        def swap_candidate(entry: JunkEntry) -> bool:
+            entry.path.rename(entry.path.with_suffix(".old"))
+            entry.path.write_bytes(b"replacement")
+            return True
+
+        engine = CleanEngine(use_trash=False, still_offered=swap_candidate)
+        outcome = engine.clean(ScanResult(entries=[_make_entry(path)]))
+
+        assert_that(outcome.errors[0]).contains("changed before deletion")
+        assert_that(path.read_bytes()).is_equal_to(b"replacement")
+
+    def test_checks_after_trash_refusal_before_permanent_deletion(self, tmp_path: Path):
+        path = tmp_path / "stale.log"
+        path.write_bytes(b"old log")
+        platform = FakePlatformAdapter()
+
+        def refuse_after_replacement(target: Path) -> bool:
+            target.rename(target.with_suffix(".old"))
+            target.write_bytes(b"replacement")
+            raise TrashRefusedError
+
+        engine = CleanEngine(platform=platform, delete_for_good=[path])
+        with patch.object(platform, "send_to_trash", side_effect=refuse_after_replacement):
+            outcome = engine.clean(ScanResult(entries=[_make_entry(path)]))
+
+        assert_that(outcome.errors[0]).contains("changed before deletion")
+        assert_that(path.read_bytes()).is_equal_to(b"replacement")
+
+    def test_preserves_a_directory_with_protected_contents(self, tmp_path: Path):
+        parent = tmp_path / "cache"
+        parent.mkdir()
+        protected = parent / "save.dat"
+        protected.touch()
+        exclusions = ExclusionRegistry()
+        exclusions.add("save.dat", "Save file")
+
+        result = CleanEngine(use_trash=False, exclusions=exclusions).clean(ScanResult(entries=[_make_entry(parent)]))
+
+        assert_that(result.errors[0]).contains("protected path inside selection")
+        assert_that(protected).exists()
+
+    def test_refuses_a_directory_that_contains_a_link(self, tmp_path: Path):
+        parent = tmp_path / "cache"
+        parent.mkdir()
+        unrelated = tmp_path / "external"
+        unrelated.mkdir()
+        link = parent / "linked"
+        link.symlink_to(unrelated, target_is_directory=True)
+
+        result = CleanEngine(use_trash=False).clean(ScanResult(entries=[_make_entry(parent)]))
+
+        assert_that(result.errors[0]).contains("link or mount")
+        assert_that(link.is_symlink()).is_true()
+
+    def test_canonical_destination_is_checked_against_exclusions(self, tmp_path: Path):
+        protected = tmp_path / "Steamworks Shared"
+        protected.mkdir()
+        installer = protected / "setup.exe"
+        installer.touch()
+        alias = tmp_path / "alias"
+        alias.symlink_to(protected, target_is_directory=True)
+        path = alias / installer.name
+        entry = replace(_make_entry(path), game_root=alias, location=locate_entry(path, alias))
+
+        result = CleanEngine(use_trash=False).clean(ScanResult(entries=[entry]))
+
+        assert_that(result.errors[0]).contains("protected path")
+        assert_that(installer).exists()
 
 
 class TestCleanEngineRealDeletion:
@@ -489,12 +717,14 @@ class TestCleanEngineMultipleEntries:
         monkeypatch.setattr(Path, "exists", lambda path: path != target)
         engine = CleanEngine(use_trash=False, dry_run=False)
 
-        with patch.object(engine, "_delete", side_effect=PermissionError("Access is denied")):
+        with patch.object(engine, "_delete") as delete:
             stats = engine.clean(
                 ScanResult(entries=[entry]), callback=lambda entry, success: callback_log.append((entry, success))
             )
 
-        assert_that(stats).is_equal_to(CleanStats(skipped=1, errors=[f"{target}: Access is denied"]))
+        delete.assert_not_called()
+        assert_that(stats.skipped).is_equal_to(1)
+        assert_that(stats.errors[0]).contains("Access is denied").contains(str(target))
         assert_that(callback_log).is_equal_to([(entry, False)])
 
     def test_multiple_valid_deletions(self, tmp_path: Path):
@@ -756,15 +986,23 @@ class TestCleanEngineTrashThatKeepsNothing:
         assert_that(stats).is_equal_to(CleanStats(deleted=1, bytes_freed=700))
         assert_that(str(junk.path)).exists()
 
-    def test_item_the_trash_took_but_does_not_hold_counts_as_deleted_for_good(self, tmp_path: Path):
+    @pytest.mark.parametrize("allowed", [False, True])
+    def test_unconfirmed_trash_outcome_is_only_success_with_permanent_consent(self, tmp_path: Path, allowed: bool):
         junk = self._make_junk(tmp_path)
         platform = FakePlatformAdapter()
         platform.trash_holds_what_it_takes = False
+        confirmed = [junk.path] if allowed else []
 
         with patch("steamcleaner.platform.base.send2trash", side_effect=shutil.rmtree):
-            stats = CleanEngine(use_trash=True, platform=platform).clean(ScanResult(entries=[junk]))
+            stats = CleanEngine(use_trash=True, platform=platform, delete_for_good=confirmed).clean(
+                ScanResult(entries=[junk])
+            )
 
-        assert_that(stats).is_equal_to(CleanStats(deleted=1, bytes_freed=700))
+        if allowed:
+            assert_that(stats).is_equal_to(CleanStats(deleted=1, bytes_freed=700))
+        else:
+            assert_that(stats.deleted).is_equal_to(0)
+            assert_that(stats.errors[0]).contains("The trash did not confirm")
 
     def test_failed_move_to_the_trash_claims_no_bytes_either_way(self, tmp_path: Path):
         redist = self._make_redist_with_two_installers(tmp_path)

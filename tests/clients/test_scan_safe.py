@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from assertpy import assert_that
@@ -6,6 +7,7 @@ from helpers import FakePlatformAdapter, ListedEntriesClient
 
 from steamcleaner.models.junk import JunkCategory, JunkEntry
 from steamcleaner.scanner.exclusions import ExclusionRegistry
+from steamcleaner.utils.fs import locate_entry
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,6 +23,21 @@ def _entry(path: Path, claimed_size: int) -> JunkEntry:
 
 
 class TestScanSafeSizes:
+    def test_does_not_refresh_the_identity_of_an_already_discovered_file(self, tmp_path: Path):
+        path = tmp_path / "game.log"
+        path.write_bytes(b"old log")
+        found = replace(_entry(path, 7), location=locate_entry(path))
+        path.write_bytes(b"new log data")
+        client = ListedEntriesClient(FakePlatformAdapter(), ExclusionRegistry(), [found])
+
+        assert_that(list(client.scan_safe())).is_empty()
+
+    def test_missing_entry_is_dropped_before_it_is_offered(self, tmp_path: Path):
+        missing = tmp_path / "missing.exe"
+        client = ListedEntriesClient(FakePlatformAdapter(), ExclusionRegistry(), [_entry(missing, 100)])
+
+        assert_that(list(client.scan_safe())).is_empty()
+
     def test_entry_is_sized_by_everything_its_directory_holds(self, tmp_path: Path):
         redist = tmp_path / "Game" / "_CommonRedist"
         redist.mkdir(parents=True)

@@ -37,7 +37,7 @@ class TestSteamClientDetection:
 
 
 class TestSteamRedistScan:
-    def test_finds_redist_dir(self, tmp_path: Path):
+    def test_keeps_redistributable_files_without_a_completion_record(self, tmp_path: Path):
         steam = build_fake_steam_tree(
             tmp_path,
             {
@@ -47,9 +47,7 @@ class TestSteamRedistScan:
         platform = FakePlatformAdapter(install_path=steam)
         client = SteamClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        assert_that(entries).is_length(1)
-        assert_that(entries[0].category).is_equal_to(JunkCategory.REDISTRIBUTABLE)
-        assert_that(entries[0].size_bytes).is_equal_to(2048)
+        assert_that(entries).is_empty()
 
     def test_ignores_non_junk_extensions(self, tmp_path: Path):
         steam = build_fake_steam_tree(
@@ -63,7 +61,7 @@ class TestSteamRedistScan:
         entries = list(client.scan_junk())
         assert_that(entries).is_length(0)
 
-    def test_nested_redist_no_duplicates(self, tmp_path: Path):
+    def test_keeps_installers_in_nested_directories_without_completion(self, tmp_path: Path):
         steam = build_fake_steam_tree(
             tmp_path,
             {
@@ -75,15 +73,14 @@ class TestSteamRedistScan:
         )
         platform = FakePlatformAdapter(install_path=steam)
         client = SteamClient(platform, ExclusionRegistry())
-        entries = [entry for entry in client.scan_junk() if entry.category == JunkCategory.REDISTRIBUTABLE]
-        assert_that(entries).is_length(1)
-        assert_that(str(entries[0].path)).contains("__Installer")
+        entries = list(client.scan_junk())
+        assert_that(entries).is_empty()
 
     def test_exclusion_filters(self, tmp_path: Path):
         steam = build_fake_steam_tree(
             tmp_path,
             {
-                "Steamworks Shared": {"redist": ["vcredist.exe"]},
+                "Steamworks Shared": {"redist": ["crash.dmp"]},
             },
         )
         platform = FakePlatformAdapter(install_path=steam)
@@ -95,7 +92,7 @@ class TestSteamRedistScan:
         steam = build_fake_steam_tree(
             tmp_path,
             {
-                "Игра Тест": {"_CommonRedist": ["vcredist.exe"]},
+                "Игра Тест": {"_CommonRedist": ["crash.dmp"]},
             },
         )
         platform = FakePlatformAdapter(install_path=steam)
@@ -107,7 +104,7 @@ class TestSteamRedistScan:
         steam = build_fake_steam_tree(
             tmp_path,
             {
-                "ゲームテスト": {"redist": ["setup.msi"]},
+                "ゲームテスト": {"redist": ["crash.dmp"]},
             },
         )
         platform = FakePlatformAdapter(install_path=steam)

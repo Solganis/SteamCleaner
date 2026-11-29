@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from assertpy import assert_that
-from helpers import FakePlatformAdapter
+from helpers import FakePlatformAdapter, write_game_fixture
 
 from steamcleaner.clients.ea_app import EaAppClient
 from steamcleaner.clients.epic import EpicClient
@@ -49,17 +49,16 @@ class TestSteamMacOS:
         client = SteamClient(platform, ExclusionRegistry())
         assert_that(client.is_installed()).is_false()
 
-    def test_scans_redist_on_macos(self, tmp_path: Path):
+    def test_keeps_redist_without_steam_completion_on_macos(self, tmp_path: Path):
         steam_dir = tmp_path / "Library" / "Application Support" / "Steam"
         game = steam_dir / "steamapps" / "common" / "TestGame"
         redist = game / "_CommonRedist" / "DirectX"
         redist.mkdir(parents=True)
-        (redist / "DXSETUP.exe").write_bytes(b"\x00" * 2048)
+        write_game_fixture(redist / "DXSETUP.exe", 2048)
         platform = _macos_platform(tmp_path)
         client = SteamClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
-        assert_that(entries).is_length(1)
-        assert_that(entries[0].category).is_equal_to(JunkCategory.REDISTRIBUTABLE)
+        assert_that(entries).is_empty()
 
     def test_scans_shader_cache_on_macos(self, tmp_path: Path):
         steam_dir = tmp_path / "Library" / "Application Support" / "Steam"
@@ -155,7 +154,7 @@ class TestEpicMacOS:
         game = shared_epic / "TestGame"
         redist = game / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "setup.exe").write_bytes(b"\x00" * 2048)
+        write_game_fixture(redist / "vcredist.exe", 2048)
         platform = _macos_platform(tmp_path)
         client = EpicClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())
@@ -333,7 +332,7 @@ class TestGogMacOS:
         game = gog_games / "Witcher 3"
         redist = game / "_CommonRedist"
         redist.mkdir(parents=True)
-        (redist / "vcredist.exe").write_bytes(b"\x00" * 2048)
+        write_game_fixture(redist / "vcredist.exe", 2048)
         platform = _macos_platform(tmp_path)
         client = GogClient(platform, ExclusionRegistry())
         entries = list(client.scan_junk())

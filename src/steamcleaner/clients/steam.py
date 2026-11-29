@@ -1,6 +1,6 @@
 import logging
 import math
-import stat
+import os
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,9 +9,15 @@ from typing import TYPE_CHECKING, Final
 from steamcleaner.clients.base import GameClient
 from steamcleaner.clients.registry import ClientRegistry
 from steamcleaner.clients.shared import scan_cache_dir, scan_game
-from steamcleaner.clients.steam_scripts import InstallerEvidence, collect_installer_evidence, read_install_dir
-from steamcleaner.models.junk import JunkCategory, JunkEntry
-from steamcleaner.utils.fs import dir_size, list_subdirs, walk_files
+from steamcleaner.clients.steam_scripts import (
+    InstallerEvidence,
+    collect_installer_evidence,
+    list_app_manifests,
+    read_install_dir,
+)
+from steamcleaner.models.junk import INSTALLER_CATEGORIES, JunkCategory, JunkEntry
+from steamcleaner.utils.fs import dir_size, list_subdirs, locate_entry, walk_files
+from steamcleaner.utils.installers import redistributable_label
 from steamcleaner.utils.vdf import load_vdf
 
 if TYPE_CHECKING:
@@ -175,14 +181,12 @@ class SteamClient(GameClient):
         for game_dir in list_subdirs(common):
             if self.cancelled:
                 return
-            found: list[Path] = []
-            for entry in scan_game(game_dir, self.name, lambda: self.cancelled):
+            for entry in scan_game(game_dir, self.name, lambda: self.cancelled, include_redistributables=False):
                 if evidence.protects(entry.path):
                     _logger.info("Kept, an install script of Steam may still need it: %s", entry.path)
                     continue
-                found.append(entry.path)
                 yield entry
-            yield from self._scan_finished_installers(game_dir, evidence, found)
+            yield from self._scan_finished_installers(game_dir, evidence)
             if game_dir.name in leftovers:
                 yield from self._scan_leftover(game_dir)
 
@@ -194,15 +198,15 @@ class SteamClient(GameClient):
         identified. Directories are matched by what they are on disk. Names are returned, not paths: paths that
         differ in letter case compare equal on Windows.
         """
-        described: list[Path] = []
-        for manifest_path in (library / "steamapps").glob("appmanifest_*.acf"):
-            install_dir = read_install_dir(manifest_path, library)
-            if install_dir is None:
-                return set()
-            described.append(install_dir)
-        if not described:
-            return set()
         try:
+            described: list[Path] = []
+            for manifest_path in list_app_manifests(library):
+                install_dir = read_install_dir(manifest_path, library)
+                if install_dir is None:
+                    return set()
+                described.append(install_dir)
+            if not described:
+                return set()
             listed = Counter(list_subdirs(library / "steamapps" / "common"))
             owned = {_identify(install_dir) for install_dir in described}
             return {
@@ -212,10 +216,37 @@ class SteamClient(GameClient):
             return set()
 
     def still_offers(self, entry: JunkEntry) -> bool:
-        """Work out the leftovers of the library again. What the folder holds is not read again."""
-        if entry.category is not JunkCategory.LEFTOVER:
-            return True
-        return entry.path.name in self._find_leftover_games(entry.path.parents[2])
+        logical = Path(os.path.abspath(entry.path))
+        resolved = entry.path.resolve() if entry.location is None else entry.location.resolved_path
+        checked_installation = False
+        for path in dict.fromkeys((logical, resolved)):
+            libraries = (
+                parent
+                for parent in (path, *path.parents)
+                if parent == parent.parent / "common" and parent.parent == parent.parent.parent / "steamapps"
+            )
+            for index, common in enumerate(libraries):
+                checked_installation = True
+                if not self._allows_cleanup(path, common, entry.category if index == 0 else None):
+                    return False
+        return checked_installation or entry.category not in {JunkCategory.INSTALLER, JunkCategory.LEFTOVER}
+
+    def _allows_cleanup(self, path: Path, common: Path, category: JunkCategory | None) -> bool:
+        if path == common:
+            return False
+        library = common.parent.parent
+        if category is JunkCategory.LEFTOVER:
+            return (
+                path.parent == common
+                and path.name in self._find_leftover_games(library)
+                and next(self._scan_leftover(path), None) is not None
+            )
+        if path.parent == common and path.is_dir():
+            return False
+        evidence = collect_installer_evidence(library, self._platform)
+        if category in INSTALLER_CATEGORIES:
+            return path in evidence.finished
+        return not evidence.protects(path)
 
     def _scan_leftover(self, game_dir: Path) -> Iterator[JunkEntry]:
         """Yield the directory of an uninstalled game, unless it holds no bytes or has a Steam library inside."""
@@ -248,26 +279,29 @@ class SteamClient(GameClient):
             last_written=day,
         )
 
-    def _scan_finished_installers(
-        self, game_dir: Path, evidence: InstallerEvidence, found: list[Path]
-    ) -> Iterator[JunkEntry]:
-        """Yield the installers whose install steps are all recorded as complete, unless already found."""
+    def _scan_finished_installers(self, game_dir: Path, evidence: InstallerEvidence) -> Iterator[JunkEntry]:
+        """Offer an identified redistributable only after all of its Steam steps are complete."""
         for installer, step_name in evidence.finished.items():
-            if game_dir not in installer.parents or not {installer, *installer.parents}.isdisjoint(found):
+            if game_dir not in installer.parents or installer.suffix.lower() != ".exe":
                 continue
             try:
                 installer_stat = installer.lstat()
+                location = locate_entry(installer, game_dir, observed=installer_stat)
             except OSError:
                 continue
-            if not stat.S_ISREG(installer_stat.st_mode):
+            if location.file_state is None:
+                continue
+            label = redistributable_label(location.resolved_path)
+            if label is None:
                 continue
             yield JunkEntry(
                 path=installer,
                 category=JunkCategory.INSTALLER,
                 size_bytes=installer_stat.st_size,
                 client_name=self.name,
-                description=f"Installer in {game_dir.name}, Steam install step recorded as complete ({step_name})",
+                description=f"{label}, Steam install step recorded as complete ({step_name})",
                 game_root=game_dir,
+                location=location,
             )
 
     @staticmethod

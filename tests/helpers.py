@@ -1,6 +1,7 @@
 import asyncio
+import struct
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 from steamcleaner.clients.base import GameClient
@@ -153,12 +154,108 @@ def serialize_vdf(data: VdfDict, indent: int = 0) -> str:
     return "\n".join(lines)
 
 
-def write_app_manifest(library: Path, app_id: int, install_dir: str) -> Path:
+def write_app_manifest(library: Path, app_id: int, install_dir: str, *, install_script: str | None = None) -> Path:
     """Write the app manifest Steam keeps for a game installed in a library, and return its path."""
-    manifest: VdfDict = {"AppState": {"appid": str(app_id), "name": install_dir, "installdir": install_dir}}
+    app_state: VdfDict = {"appid": str(app_id), "name": install_dir, "installdir": install_dir}
+    if install_script is not None:
+        app_state["InstallScripts"] = {"1": install_script}
     manifest_path = library / "steamapps" / f"appmanifest_{app_id}.acf"
-    manifest_path.write_text(serialize_vdf(manifest), encoding="utf-8")
+    manifest_path.write_text(serialize_vdf({"AppState": app_state}), encoding="utf-8")
     return manifest_path
+
+
+def record_completed_steam_step(platform: FakePlatformAdapter, library: Path, installer: Path, app_id: int) -> None:
+    common = library / "steamapps" / "common"
+    game_name = installer.relative_to(common).parts[0]
+    game_dir = common / game_name
+    command = f"%INSTALLDIR%\\{PureWindowsPath(installer.relative_to(game_dir))}"
+    key = rf"Software\SteamCleanerTest\Games\{app_id}"
+    step: VdfDict = {"HasRunKey": f"HKEY_LOCAL_MACHINE\\{key}", "process 1": command}
+    script: VdfDict = {"InstallScript": {"Run Process": {"Setup": step}}}
+    (game_dir / "install.vdf").write_text(serialize_vdf(script), encoding="utf-8")
+    write_app_manifest(library, app_id, game_name, install_script="install.vdf")
+    platform.set_registry_dword("HKLM", key, "Setup", 1)
+
+
+def _version_block(name: str, value: bytes = b"", *, text: bool = False, children: bytes = b"") -> bytes:
+    key = (name + "\0").encode("utf-16-le")
+    body = key + b"\0" * (-(6 + len(key)) % 4) + value
+    body += b"\0" * (-(6 + len(body)) % 4) + children
+    value_length = len(value) // 2 if text else len(value)
+    return struct.pack("<HHH", 6 + len(body), value_length, int(text)) + body
+
+
+def write_redistributable_fixture(
+    path: Path,
+    *,
+    product: str = "Microsoft Visual C++ Redistributable",
+    description: str | None = None,
+    company: str = "Microsoft Corporation",
+    original: str | None = None,
+    size: int = 1024,
+    executable: bool = True,
+) -> None:
+    """Write a minimal PE containing version resources and no executable code."""
+    fields = {"CompanyName": company, "ProductName": product, "OriginalFilename": original or path.name}
+    if description is not None:
+        fields["FileDescription"] = description
+    entries = b"".join(
+        _version_block(key, (value + "\0").encode("utf-16-le"), text=True) for key, value in fields.items()
+    )
+    table = _version_block("040904B0", children=entries)
+    strings = _version_block("StringFileInfo", children=table)
+    fixed_info = struct.pack("<13I", 0xFEEF04BD, 0x00010000, *([0] * 11))
+    version = _version_block("VS_VERSION_INFO", fixed_info, children=strings)
+    resource_size = (88 + len(version) + 511) & ~511
+
+    headers = bytearray(512)
+    headers[:2] = b"MZ"
+    struct.pack_into("<I", headers, 0x3C, 0x80)
+    headers[0x80:0x84] = b"PE\0\0"
+    characteristics = 0x0102 if executable else 0x2102
+    struct.pack_into("<HHIIIHH", headers, 0x84, 0x014C, 1, 0, 0, 0, 224, characteristics)
+    optional = 0x98
+    struct.pack_into("<H", headers, optional, 0x10B)
+    struct.pack_into("<II", headers, optional + 0x20, 4096, 512)
+    struct.pack_into("<II", headers, optional + 0x38, 8192, 512)
+    struct.pack_into("<I", headers, optional + 0x5C, 16)
+    struct.pack_into("<II", headers, optional + 0x70, 4096, resource_size)
+    struct.pack_into(
+        "<8sIIIIIIHHI",
+        headers,
+        optional + 224,
+        b".rsrc",
+        resource_size,
+        4096,
+        resource_size,
+        512,
+        0,
+        0,
+        0,
+        0,
+        0x40000040,
+    )
+
+    resources = bytearray(resource_size)
+    for offset, identifier, address in ((0, 16, 0x80000018), (24, 1, 0x80000030), (48, 0x409, 72)):
+        struct.pack_into("<HHII", resources, offset + 12, 0, 1, identifier, address)
+    struct.pack_into("<IIII", resources, 72, 4096 + 88, len(version), 0, 0)
+    resources[88 : 88 + len(version)] = version
+    path.write_bytes(bytes(headers + resources).ljust(size, b"\0"))
+
+
+def write_game_fixture(path: Path, size: int = 1024) -> None:
+    match path.name.lower():
+        case "vcredist.exe" | "vc_redist.x64.exe" | "vc_redist.x86.exe":
+            write_redistributable_fixture(path, size=size)
+        case "dxsetup.exe":
+            write_redistributable_fixture(
+                path, product="Microsoft(R) DirectX for Windows(R)", description="Microsoft DirectX Setup", size=size
+            )
+        case "windowsdesktop-runtime-6.0.11-win-x64.exe":
+            write_redistributable_fixture(path, product="Microsoft Windows Desktop Runtime - 6.0.11 (x64)", size=size)
+        case _:
+            path.write_bytes(b"\0" * size)
 
 
 def build_fake_steam_tree(root: Path, games: dict[str, dict[str, list[str]]]) -> Path:
@@ -174,7 +271,7 @@ def build_fake_steam_tree(root: Path, games: dict[str, dict[str, list[str]]]) ->
             subdir.mkdir(parents=True, exist_ok=True)
             for filename in files:
                 file_path = subdir / filename
-                file_path.write_bytes(b"\x00" * 1024)
+                write_game_fixture(file_path)
     return steam
 
 

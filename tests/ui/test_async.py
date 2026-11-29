@@ -92,9 +92,10 @@ class TestScanTask:
         assert isinstance(gui_with_ui._status.value, str)
         assert_that(gui_with_ui._status.value).contains(t("stopped", count=0))
 
-    def test_scan_failure(self, gui_with_ui: SteamCleanerGUI):
+    @pytest.mark.parametrize("error", [OSError("disk error"), AttributeError("invalid manifest type")])
+    def test_scan_failure(self, gui_with_ui: SteamCleanerGUI, error: Exception):
         mock_engine = MagicMock()
-        mock_engine.scan.side_effect = OSError("disk error")
+        mock_engine.scan.side_effect = error
         TestScanTask._run_scan(gui_with_ui, mock_engine)
         assert_that(gui_with_ui._status.value).is_equal_to(t("scan_failed"))
 
@@ -581,7 +582,7 @@ class TestCleanTaskKeepsWhatItDidNotRemove:
             (tmp_path / name / "setup.exe").write_bytes(b"x" * 2048)
             entries.append(
                 JunkEntry(
-                    path=tmp_path / name, category=JunkCategory.REDISTRIBUTABLE, size_bytes=2048, client_name="Custom"
+                    path=tmp_path / name, category=JunkCategory.SHADER_CACHE, size_bytes=2048, client_name="Custom"
                 )
             )
         refused, removed, untouched = entries
@@ -615,6 +616,26 @@ class TestCleanTaskKeepsWhatItDidNotRemove:
 
         assert_that(gui_with_ui._result.entries).is_empty()
         assert_that(gui_with_ui._selected).is_empty()
+
+    def test_failed_trash_confirmation_removes_an_entry_that_disappeared(
+        self, gui_with_ui: SteamCleanerGUI, tmp_path: Path
+    ):
+        path = tmp_path / "gone.log"
+        path.write_bytes(b"log")
+        entry = JunkEntry(path=path, category=JunkCategory.OLD_LOG, size_bytes=3, client_name="Custom")
+        platform = FakePlatformAdapter(home_dir=tmp_path)
+        platform.trash_holds_what_it_takes = False
+        gui_with_ui._result = ScanResult(entries=[entry])
+        gui_with_ui._selected = {path}
+        with (
+            patch("steamcleaner.ui.gui.app.create_adapter", return_value=platform),
+            patch("steamcleaner.platform.base.send2trash", side_effect=lambda target: Path(target).unlink()),
+        ):
+            run_bounded(gui_with_ui._clean_task([entry], True, frozenset()))
+
+        assert_that(gui_with_ui._result.entries).is_empty()
+        assert_that(gui_with_ui._selected).is_empty()
+        assert_that(gui_with_ui._status.value).is_equal_to(t("items_remaining_errors", count=0, errors=1))
 
 
 # test reads protected GUI members
@@ -658,7 +679,7 @@ class TestCleanTaskChecksLeftoversAgain:
         junk = tmp_path / "redist"
         junk.mkdir()
         (junk / "setup.exe").write_bytes(b"x" * 2048)
-        entry = JunkEntry(path=junk, category=JunkCategory.REDISTRIBUTABLE, size_bytes=2048, client_name="Custom")
+        entry = JunkEntry(path=junk, category=JunkCategory.SHADER_CACHE, size_bytes=2048, client_name="Custom")
         gui_with_ui._result = ScanResult(entries=[entry])
         platform = FakePlatformAdapter(home_dir=tmp_path)
         platform.lose_trash_under(tmp_path)
@@ -691,7 +712,7 @@ class TestCleanTaskChecksLeftoversAgain:
             JunkEntry(
                 path=folder / "crash.dmp", category=JunkCategory.CRASH_DUMP, size_bytes=100, client_name="Custom"
             ),
-            JunkEntry(path=folder, category=JunkCategory.REDISTRIBUTABLE, size_bytes=5100, client_name="Custom"),
+            JunkEntry(path=folder, category=JunkCategory.SHADER_CACHE, size_bytes=5100, client_name="Custom"),
         ]
         platform = FakePlatformAdapter(home_dir=tmp_path)
         platform.trash_capacity = 1000

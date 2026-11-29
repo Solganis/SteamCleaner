@@ -125,7 +125,7 @@ class TestSteamClientLibraries:
 
         game = extra_common / "TestGame" / "_CommonRedist"
         game.mkdir(parents=True)
-        (game / "setup.exe").write_bytes(b"\x00" * 1024)
+        (game / "crash.dmp").write_bytes(b"\x00" * 1024)
 
         platform = FakePlatformAdapter(install_path=steam)
         client = SteamClient(platform, ExclusionRegistry())
@@ -324,7 +324,7 @@ class TestConfigVdfFallback:
 
         game = extra_common / "TestGame" / "_CommonRedist"
         game.mkdir(parents=True)
-        (game / "setup.exe").write_bytes(b"\x00" * 1024)
+        (game / "crash.dmp").write_bytes(b"\x00" * 1024)
 
         config_dir = steam / "config"
         config_dir.mkdir()
@@ -417,7 +417,7 @@ class TestConfigVdfFallback:
         extra_common.mkdir(parents=True)
         game = extra_common / "TestGame" / "_CommonRedist"
         game.mkdir(parents=True)
-        (game / "setup.exe").write_bytes(b"\x00" * 1024)
+        (game / "crash.dmp").write_bytes(b"\x00" * 1024)
 
         config_dir = steam / "config"
         config_dir.mkdir()

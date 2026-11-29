@@ -51,8 +51,6 @@
     "trashed_summary": "Moved {count} items ({size}) to the trash. Empty it to free the space.",
     "settings_saved": "Settings saved",
     "path_copied": "Path copied to clipboard",
-    "copied": "Copied!",
-    "click_to_copy": "Click to copy address",
     "version": "Version {version}",
     "description": "Reclaim disk space from game clients",
     "keyboard_shortcuts": "Keyboard shortcuts",
