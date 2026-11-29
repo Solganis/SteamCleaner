@@ -12,7 +12,7 @@ from zipfile import ZipFile
 
 import pytest
 from assertpy import assert_that
-from helpers import FakePlatformAdapter, serialize_vdf, write_app_manifest
+from helpers import FakePlatformAdapter, backup_test_platform, serialize_vdf, write_app_manifest
 from send2trash.exceptions import TrashPermissionError
 
 from steamcleaner.cleaner.engine import CleanEngine
@@ -29,9 +29,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-BACKUP_PUBLICATION = pytest.mark.skipif(sys.platform == "darwin", reason="Requires a native backup publisher")
-
-
 def _make_game(path: Path) -> Path:
     (path / "saves").mkdir(parents=True)
     (path / "saves" / "one.dat").write_bytes(b"saved game")
@@ -45,7 +42,7 @@ def _approved_game(tmp_path: Path):
     entry = JunkEntry(
         path=game, client_name="Steam", category=JunkCategory.LEFTOVER, size_bytes=32, location=locate_entry(game)
     )
-    platform = FakePlatformAdapter(home_dir=tmp_path)
+    platform = backup_test_platform(tmp_path)
     store = SaveBackupStore.for_user(platform)
     plan = store.review(locate_entry(game)).approve("42", "saves\nsettings.ini")
     return game, entry, store, plan, platform
@@ -60,7 +57,6 @@ def _write_fixture_archive(store, plan, platform):
     (directory / f"{plan.app_id}-{sha256(content).hexdigest()}.zip").write_bytes(content)
 
 
-@BACKUP_PUBLICATION
 def test_backup_is_created_before_cleanup_and_restores_to_reinstalled_game(tmp_path: Path):
     old, entry, store, plan, platform = _approved_game(tmp_path)
     store.backup(plan, plan.review.source)
@@ -327,7 +323,6 @@ def test_review_rejects_non_directories_empty_folders_mounts_and_backup_storage(
         nested_store.review(plan.review.source)
 
 
-@BACKUP_PUBLICATION
 def test_only_files_selected_for_backup_need_portable_zip_names(tmp_path: Path):
     game, _, store, plan, _ = _approved_game(tmp_path)
     unsafe_name = "notes:old.txt"
@@ -370,7 +365,6 @@ def test_backup_store_identity_is_checked_again_before_publication(tmp_path: Pat
     assert_that(store.archives()).is_empty()
 
 
-@BACKUP_PUBLICATION
 def test_retry_reuses_the_existing_complete_backup(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     assert_that(store.backup(plan, plan.review.source)).is_true()
@@ -393,7 +387,6 @@ def test_retry_reuses_the_existing_complete_backup(tmp_path: Path):
     assert_that(backup.location.resolved_path.read_bytes()).is_equal_to(b"user replacement")
 
 
-@BACKUP_PUBLICATION
 @pytest.mark.parametrize("replacement", [b"changed!", b"buckeroo"], ids=["different-crc", "same-crc"])
 def test_backup_detects_changes_with_the_same_file_size(tmp_path: Path, replacement: bytes):
     game, _, store, _, _ = _approved_game(tmp_path)
@@ -412,7 +405,6 @@ def test_backup_detects_changes_with_the_same_file_size(tmp_path: Path, replacem
     assert_that(store.archives()).is_length(3)
 
 
-@BACKUP_PUBLICATION
 def test_backup_distinguishes_the_approved_file_set(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     assert_that(store.backup(plan, plan.review.source)).is_true()
@@ -422,7 +414,6 @@ def test_backup_distinguishes_the_approved_file_set(tmp_path: Path):
     assert_that(store.archives()).is_length(2)
 
 
-@BACKUP_PUBLICATION
 def test_backup_falls_back_to_publication_when_archive_members_cannot_be_read(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     assert_that(store.backup(plan, plan.review.source)).is_true()
@@ -438,7 +429,6 @@ def test_backup_falls_back_to_publication_when_archive_members_cannot_be_read(tm
     assert_that(store.archives()).is_length(1)
 
 
-@BACKUP_PUBLICATION
 def test_backup_skips_a_zip_with_an_unsupported_format_version(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     store.backup(plan, plan.review.source)
@@ -836,7 +826,6 @@ def test_archive_digest_is_taken_from_the_writer_even_if_the_staged_name_is_repl
     assert_that(store.archives()).is_empty()
 
 
-@BACKUP_PUBLICATION
 def test_replacing_the_published_name_after_observation_fails_without_moving_the_replacement(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     replacements = []
@@ -860,7 +849,6 @@ def test_replacing_the_published_name_after_observation_fails_without_moving_the
 
 
 @pytest.mark.parametrize("different_occupant", [False, True])
-@BACKUP_PUBLICATION
 def test_changed_published_archive_cannot_be_reported_as_the_saved_copy(tmp_path: Path, different_occupant: bool):
     _, _, store, plan, platform = _approved_game(tmp_path)
     publish = platform.publish_backup
@@ -905,7 +893,6 @@ def test_changed_published_archive_cannot_be_reported_as_the_saved_copy(tmp_path
         assert_that(store.archives()).is_length(1)
 
 
-@BACKUP_PUBLICATION
 def test_quarantine_preserves_a_replacement_after_the_owned_file_is_corrupted(tmp_path: Path):
     _, _, store, plan, platform = _approved_game(tmp_path)
     publish = platform.publish_backup
@@ -939,8 +926,7 @@ def test_quarantine_preserves_a_replacement_after_the_owned_file_is_corrupted(tm
     assert_that(occupant.resolved_path.read_bytes()).is_equal_to(b"unrelated file")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Directory fsync is part of the POSIX publication backend")
-@BACKUP_PUBLICATION
+@pytest.mark.skipif(sys.platform != "linux", reason="Exercises directory fsync in the Linux publication backend")
 def test_post_publication_directory_sync_failure_reports_the_archive_and_can_be_retried(tmp_path: Path):
     _, _, store, plan, _ = _approved_game(tmp_path)
     fsync = os.fsync

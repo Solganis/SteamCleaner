@@ -6,6 +6,7 @@ from assertpy import assert_that
 from helpers import (
     FakePlatformAdapter,
     ListedEntriesClient,
+    backup_test_platform,
     steam_appinfo_payload,
     write_app_manifest,
     write_steam_appinfo,
@@ -125,7 +126,7 @@ def test_archive_catalog_keeps_unreadable_items_and_can_read_verified_contents(t
     source.mkdir()
     save = source / "profile.sav"
     save.write_bytes(b"save")
-    store = SaveBackupStore(tmp_path / "store", FakePlatformAdapter(home_dir=tmp_path))
+    store = SaveBackupStore(tmp_path / "store", backup_test_platform(tmp_path))
     directory = locate_entry(source)
     plan = store.review(directory).approve("138", ".")
     assert_that(store.backup(plan, directory)).is_true()

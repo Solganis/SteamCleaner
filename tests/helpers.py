@@ -1,5 +1,7 @@
 import asyncio
+import os
 import struct
+import sys
 import threading
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
@@ -148,6 +150,30 @@ class FakePlatformAdapter(PlatformAdapter):
 
     def publish_restored_file(self, staged: Path, target: EntryLocation, relative: PurePosixPath) -> None:
         create_adapter().publish_restored_file(staged, target, relative)
+
+
+class PortableBackupFixture(FakePlatformAdapter):
+    """Publish in a private test tree for archive tests that run without a native publisher."""
+
+    def __init__(self, *, home_dir: Path) -> None:
+        super().__init__(home_dir=home_dir)
+        self._staged_paths: dict[int, Path] = {}
+
+    def create_backup_file(self, path: Path) -> int:
+        descriptor = super().create_backup_file(path)
+        self._staged_paths[descriptor] = path
+        return descriptor
+
+    def publish_backup(self, descriptor: int, destination: Path, store: EntryLocation) -> None:
+        staged = self._staged_paths.pop(descriptor)
+        if destination.parent != store.resolved_path or not os.path.samestat(staged.lstat(), os.fstat(descriptor)):
+            raise OSError(f"Unexpected archive fixture destination: {destination}")
+        os.link(staged, destination, follow_symlinks=False)
+
+
+def backup_test_platform(home_dir: Path) -> FakePlatformAdapter:
+    adapter = PortableBackupFixture if sys.platform == "darwin" else FakePlatformAdapter
+    return adapter(home_dir=home_dir)
 
 
 class ListedEntriesClient(GameClient):
