@@ -21,7 +21,7 @@ FLUTTER_WINDOW_CPP: Final = BUILD_FLUTTER / "windows" / "runner" / "flutter_wind
 WIN32_WINDOW_CPP: Final = BUILD_FLUTTER / "windows" / "runner" / "win32_window.cpp"
 FLUTTER_RELEASE: Final = BUILD_FLUTTER / "build" / "windows" / "x64" / "runner" / "Release"
 FLUTTER_APP_ICON: Final = BUILD_FLUTTER / "windows" / "runner" / "resources" / "app_icon.ico"
-CUSTOM_ICON: Final = ROOT / "assets" / "icon.ico"
+CUSTOM_ICON: Final = ROOT / "src" / "steamcleaner" / "ui" / "gui" / "assets" / "icon.ico"
 
 HIDDEN_START_DART: Final = 'bool.tryParse("True".toLowerCase())'
 HIDDEN_START_CPP: Final = (
@@ -109,7 +109,7 @@ def patch_sources() -> None:
         print("  app_icon.ico: replaced with custom icon")
         patched = True
     elif not CUSTOM_ICON.exists():
-        print("  WARNING: assets/icon.ico not found, using default Flutter icon", file=sys.stderr)
+        print("  WARNING: could not replace the generated Windows icon", file=sys.stderr)
 
     if not patched:
         print("  (no changes needed)")

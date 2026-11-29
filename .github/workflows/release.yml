@@ -108,6 +108,28 @@ jobs:
         env:
           ARTIFACT: ${{ matrix.artifact }}
           XZ_OPT: "-9"
+      # zstd level 22 with 1 MB blocks: 28.4 MB instead of 30.6 MB, same start time. Either one alone saves under 1 MB.
+      - name: Pack AppImage (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSLo runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'EOF'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          EOF
+          chmod +x appimagetool
+          cp -a dist AppDir
+          ln -s steamcleaner AppDir/AppRun
+          cp assets/steamcleaner.desktop AppDir/
+          cp src/assets/icon.png AppDir/steamcleaner.png
+          VERSION="$(uv version --short)" ./appimagetool --runtime-file runtime \
+            --mksquashfs-opt -b --mksquashfs-opt 1M --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
+            AppDir "$ARTIFACT.AppImage"
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          ARCH: x86_64
       - name: Pack (macOS)
         if: matrix.platform == 'macos'
         run: |
@@ -125,6 +147,7 @@ jobs:
           path: |
             ${{ matrix.artifact }}.zip
             ${{ matrix.artifact }}.tar.xz
+            ${{ matrix.artifact }}.AppImage
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
@@ -142,10 +165,10 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign archives (keyless)
         run: |
-          for archive in artifacts/SteamCleaner-windows.zip artifacts/SteamCleaner-linux.tar.xz artifacts/SteamCleaner-macos.tar.xz; do
+          for archive in artifacts/SteamCleaner-windows.zip artifacts/SteamCleaner-linux.tar.xz artifacts/SteamCleaner-linux.AppImage artifacts/SteamCleaner-macos.tar.xz; do
             cosign sign-blob --yes \
               --bundle "${archive}.sigstore.json" \
               "${archive}"
@@ -156,6 +179,7 @@ jobs:
           subject-path: |
             artifacts/SteamCleaner-windows.zip
             artifacts/SteamCleaner-linux.tar.xz
+            artifacts/SteamCleaner-linux.AppImage
             artifacts/SteamCleaner-macos.tar.xz
       - name: Export provenance as in-toto bundle
         env:
@@ -163,7 +187,7 @@ jobs:
         run: |
           jq -c '.dsseEnvelope' "$BUNDLE_PATH" > artifacts/provenance.intoto.jsonl
           test -s artifacts/provenance.intoto.jsonl
-      - uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Generate SBOMs (CycloneDX)
         run: |
           mkdir -p unpacked/windows unpacked/linux unpacked/macos
@@ -183,6 +207,8 @@ jobs:
             artifacts/SteamCleaner-linux.tar.xz
             artifacts/SteamCleaner-linux.tar.xz.sigstore.json
             artifacts/SteamCleaner-linux.sbom.cdx.json
+            artifacts/SteamCleaner-linux.AppImage
+            artifacts/SteamCleaner-linux.AppImage.sigstore.json
             artifacts/SteamCleaner-macos.tar.xz
             artifacts/SteamCleaner-macos.tar.xz.sigstore.json
             artifacts/SteamCleaner-macos.sbom.cdx.json

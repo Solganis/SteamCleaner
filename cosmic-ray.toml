@@ -7,11 +7,11 @@
 # Per-module by design: point module-path at one source file and run. The Mutation CI workflow
 # (.github/workflows/mutation.yml) sweeps every module in a matrix by rewriting module-path. To run
 # a single module locally, edit module-path below, then from the repo root:
-#   uvx --from cosmic-ray==8.4.6 cosmic-ray baseline cosmic-ray.toml
-#   uvx --from cosmic-ray==8.4.6 cosmic-ray init cosmic-ray.toml mutation.sqlite
-#   uvx --from cosmic-ray==8.4.6 cosmic-ray exec cosmic-ray.toml mutation.sqlite
+#   uvx --from cosmic-ray==8.9.0 cosmic-ray baseline cosmic-ray.toml
+#   uvx --from cosmic-ray==8.9.0 cosmic-ray init cosmic-ray.toml mutation.sqlite
+#   uvx --from cosmic-ray==8.9.0 cosmic-ray exec cosmic-ray.toml mutation.sqlite
 #   uv run python scripts/drop_exempt_survivors.py mutation.sqlite
-#   uvx --from cosmic-ray==8.4.6 cr-rate mutation.sqlite   # survival rate, lower is better
+#   uvx --from cosmic-ray==8.9.0 cr-rate mutation.sqlite   # survival rate, lower is better
 #
 # For a whole-package run instead, set module-path = "src/steamcleaner" and list the GUI, platform
 # adapters, and entry points (mirroring the coverage omit list) under excluded-modules.

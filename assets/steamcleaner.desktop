@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SteamCleaner
+Comment=Reclaim disk space from game clients
+Exec=steamcleaner
+Icon=steamcleaner
+Terminal=false
+Categories=Utility;
