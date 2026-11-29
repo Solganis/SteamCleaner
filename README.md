@@ -2,14 +2,8 @@
 
 <p align="center">
   <b>Reclaim disk space from Steam, Epic Games, EA App, GOG Galaxy, and Ubisoft Connect</b><br>
-  Spiritual successor to <a href="https://github.com/Codeusa/SteamCleaner">Codeusa/SteamCleaner</a>
-</p>
-
-<p align="center">
-  <img src="assets/screenshot.png" alt="SteamCleaner in the dark and light themes" width="720">
-</p>
-
-<p align="center">
+  Spiritual successor to <a href="https://github.com/Codeusa/SteamCleaner">Codeusa/SteamCleaner</a><br>
+  <img src="assets/screenshot.png" alt="SteamCleaner in the dark and light themes" width="720"><br>
   <a href="https://github.com/Solganis/SteamCleaner/releases"><img src="https://img.shields.io/github/v/release/Solganis/SteamCleaner" alt="Version"></a>
   <a href="https://github.com/Solganis/SteamCleaner/actions/workflows/ci.yml"><img src="https://github.com/Solganis/SteamCleaner/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://codecov.io/github/Solganis/SteamCleaner"><img src="https://codecov.io/github/Solganis/SteamCleaner/graph/badge.svg?token=HFL1FA47T3" alt="codecov"></a>
@@ -35,6 +29,11 @@
 
 <h2 align="center">What it finds</h2>
 
+<p align="center">
+  Cleanup uses the system trash by default<br>
+  On Linux, scans also cover Wine, Proton, Bottles, and Lutris installations
+</p>
+
 <div align="center">
 <table>
 <tr><th>Category</th><th>Examples</th></tr>
@@ -44,11 +43,6 @@
 <tr><td>Steam leftovers</td><td>Folders left by uninstalled games. On Windows and Linux, the row menu can back up saves for restoration after reinstalling</td></tr>
 </table>
 </div>
-
-<p align="center">
-  Cleanup uses the system trash by default<br>
-  On Linux, scans also cover Wine, Proton, Bottles, and Lutris installations
-</p>
 
 <h3 align="center">Keyboard shortcuts</h3>
 
