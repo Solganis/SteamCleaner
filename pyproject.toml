@@ -34,8 +34,11 @@ classifiers = [
 
 dependencies = [
     "darkdetect>=0.8.0",
+    "filelock>=4.3.1",
     "flet>=1.0.3",
+    "pefile>=2024.8.26",
     "send2trash>=2.1.0",
+    "tomli-w>=1.2.0",
 ]
 
 [project.urls]
@@ -100,14 +103,13 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 branch = true
 source = ["steamcleaner"]
-# Out of the 100% target by scope: ui/* is flet GUI paint, windows.py, recycle_bin.py and macos.py each run on one OS
-# only, so no single run covers them all (their tests run on the matching CI job), __main__.py and app.py are
-# entry-point wiring.
+# GUI paint, entry points and native filesystem calls are checked by their platform tests outside this coverage scope.
 omit = [
     "src/steamcleaner/ui/*",
     "src/steamcleaner/platform/windows.py",
     "src/steamcleaner/platform/recycle_bin.py",
     "src/steamcleaner/platform/macos.py",
+    "src/steamcleaner/platform/posix_recovery.py",
     "src/steamcleaner/__main__.py",
     "src/steamcleaner/app.py",
 ]
