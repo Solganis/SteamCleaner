@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 _logger = logging.getLogger(__name__)
 
-_VERSION: Final = "1.2.0"
+_VERSION: Final = "2.0.0"
 _GITHUB_URL: Final = "https://github.com/Solganis/SteamCleaner"
 _BRAND_ASSETS: Final = files("steamcleaner.ui.gui").joinpath("assets")
 _BRUSH_MARK: Final = _BRAND_ASSETS.joinpath("brush.svg").read_bytes()

@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Final
 
@@ -119,8 +120,12 @@ def patch_sources() -> None:
 def flutter_rebuild(sdk: Path) -> None:
     print("=== Step 3/4: flutter build windows --release ===")
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    # Flet supplies the project version as a build flag. The generated pubspec keeps the template version.
+    with (ROOT / "pyproject.toml").open("rb") as project:
+        version = tomllib.load(project)["project"]["version"]
+    assert isinstance(version, str)
     subprocess.run(
-        [flutter_executable(sdk), "build", "windows", "--release"],
+        [flutter_executable(sdk), "build", "windows", "--release", "--build-name", version],
         cwd=BUILD_FLUTTER,
         check=True,
         env=env,
