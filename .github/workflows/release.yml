@@ -255,3 +255,13 @@ jobs:
             artifacts/SteamCleaner-macos.sbom.cdx.json
             artifacts/provenance.intoto.jsonl
           generate_release_notes: true
+
+  reports:
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/virustotal.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}

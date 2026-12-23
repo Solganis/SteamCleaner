@@ -1,0 +1,49 @@
+name: Release VirusTotal reports
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (e.g. v2.0.0)
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      VT_API_KEY:
+        required: true
+
+permissions: {}
+
+jobs:
+  reports:
+    if: >-
+      github.repository == 'Solganis/SteamCleaner' &&
+      (github.ref == 'refs/heads/master' ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && inputs.tag == github.ref_name))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: virustotal-${{ inputs.tag }}
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify published downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_reports.py fetch
+      - name: Look up reports and submit missing files
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: python3 scripts/release_reports.py scan
+      - name: Update the Install section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_reports.py publish
