@@ -26,39 +26,3 @@
 <p align="center">
   <code>uv sync</code> &nbsp;then&nbsp; <code>uv run steamcleaner</code>
 </p>
-
-<h2 align="center">What it finds</h2>
-
-<p align="center">
-  Cleanup uses the system trash by default<br>
-  On Linux, scans also cover Wine, Proton, Bottles, and Lutris installations
-</p>
-
-<div align="center">
-<table>
-<tr><th>Category</th><th>Examples</th></tr>
-<tr><td>Installers</td><td>Identified DirectX, Visual C++, and .NET redistributables. Steam installers require a completion record</td></tr>
-<tr><td>Caches</td><td>Shader caches and launcher web caches</td></tr>
-<tr><td>Crash dumps and logs</td><td><code>.dmp</code> and <code>.mdmp</code> files, plus logs of at least 1 MiB</td></tr>
-<tr><td>Steam leftovers</td><td>Folders left by uninstalled games. On Windows and Linux, the row menu can back up saves for restoration after reinstalling</td></tr>
-</table>
-</div>
-
-<h3 align="center">Keyboard shortcuts</h3>
-
-<div align="center">
-<table>
-<tr><td><kbd>F5</kbd></td><td>Start / stop scan (<kbd>⌘R</kbd> on macOS)</td></tr>
-<tr><td><kbd>Ctrl+A</kbd></td><td>Select / deselect all</td></tr>
-<tr><td><kbd>Delete</kbd></td><td>Clean selected items (<kbd>⌘⌫</kbd> on macOS)</td></tr>
-<tr><td><kbd>Esc</kbd></td><td>Cancel scan, deselect, or clear search</td></tr>
-<tr><td><kbd>Ctrl+T</kbd></td><td>Toggle theme</td></tr>
-<tr><td><kbd>Ctrl+Q</kbd></td><td>Quit application</td></tr>
-</table>
-</div>
-
-<p align="center">
-  <sub>On macOS, use <kbd>⌘</kbd> in place of <kbd>Ctrl</kbd>.</sub>
-</p>
-
----
