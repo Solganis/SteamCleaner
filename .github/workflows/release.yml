@@ -260,7 +260,7 @@ jobs:
     needs: release
     permissions:
       contents: write
-    uses: ./.github/workflows/virustotal.yml
+    uses: $/.github/workflows/virustotal.yml
     with:
       tag: ${{ github.ref_name }}
     secrets:
