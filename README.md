@@ -1,5 +1,3 @@
-<h1 align="center">Steam Cleaner</h1>
-
 <p align="center">
   <b>Reclaim disk space from Steam, Epic Games, EA App, GOG Galaxy, and Ubisoft Connect</b><br>
   Spiritual successor to <a href="https://github.com/Codeusa/SteamCleaner">Codeusa/SteamCleaner</a><br>
@@ -12,11 +10,9 @@
   <a href="https://github.com/astral-sh/uv"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json" alt="uv"></a>
   <a href="https://github.com/astral-sh/ty"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json" alt="ty"></a>
   <br>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/Solganis/SteamCleaner"><img src="https://img.shields.io/ossf-scorecard/github.com/Solganis/SteamCleaner?label=OpenSSF%20Scorecard&style=flat" alt="OpenSSF Scorecard"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/Solganis/SteamCleaner"><img src="https://img.shields.io/ossf-scorecard/github.com/Solganis/SteamCleaner?label=OpenSSF&style=flat" alt="OpenSSF"></a>
   <img src="https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20ZH%20%7C%20ES%20%7C%20PT--BR-blue.svg" alt="i18n: EN | RU | ZH | ES | PT-BR">
 </p>
-
-<h2 align="center">Quick start</h2>
 
 <p align="center">
   Download the latest build from <a href="https://github.com/Solganis/SteamCleaner/releases">Releases</a>, run it, and press <b>Scan</b><br>
